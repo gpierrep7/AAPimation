@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AAPimation — Mini-Blender für Anime-Umgebungen</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Bar -->
+    <header id="topbar" class="studio-panel topbar"></header>
+
+    <!-- Collapsible Multi-Window Tab Bar directly above Werkzeuge & Workspace -->
+    <div id="window-tab-bar" class="studio-panel window-tab-bar"></div>
+
+    <!-- Main 3-Column Studio Workspace -->
+    <div class="studio-workspace">
+      <!-- Left: Compact Tools & Anime Templates (or Paint Tools in Zeichenmodus) -->
+      <aside id="left-toolbar" class="studio-panel left-toolbar"></aside>
+
+      <!-- Center: Solid-Background 3D Viewport (NO Gradient!) -->
+      <main id="viewport-card" class="viewport-card">
+        <div id="viewport-container" class="viewport-container"></div>
+        <div id="paint-viewport-container" class="viewport-container hidden"></div>
+
+        <!-- Model HUD -->
+        <div id="model-hud-top" class="viewport-hud-top">
+          <div id="modal-op-banner" class="modal-op-banner hidden"></div>
+          <div class="camera-view-pills" id="camera-view-pills">
+            <button type="button" class="hud-pill" data-view="persp" title="Perspektive zurücksetzen">Persp</button>
+            <button type="button" class="hud-pill" data-view="front" title="Vorderansicht">Front</button>
+            <button type="button" class="hud-pill" data-view="side" title="Seitenansicht">Seite</button>
+            <button type="button" class="hud-pill" data-view="top" title="Draufsicht">Oben</button>
+            <button type="button" class="hud-pill" data-view="focus" title="Auf Auswahl fokussieren (F)">Fokus</button>
+          </div>
+        </div>
+
+        <div id="model-hud-bottom" class="viewport-hud-bottom">
+          <div class="hud-hints">
+            <span><kbd>MMT</kbd> Drehen</span>
+            <span><kbd>Shift+MMT</kbd> Schieben</span>
+            <span><kbd>G</kbd> Bewegen</span>
+            <span><kbd>R</kbd> Drehen</span>
+            <span><kbd>S</kbd> Skalieren</span>
+            <span><kbd>Shift+D</kbd> Duplizieren</span>
+            <span><kbd>X</kbd> Löschen</span>
+          </div>
+          <div id="viewport-stats" class="hud-stats">60 FPS · 0 Tris</div>
+        </div>
+
+        <!-- Paint Mode HUD -->
+        <div id="paint-hud-top" class="viewport-hud-top hidden">
+          <div class="camera-view-pills" id="paint-camera-pills">
+            <button type="button" class="hud-pill" data-pview="front">Vorne</button>
+            <button type="button" class="hud-pill" data-pview="back">Hinten</button>
+            <button type="button" class="hud-pill" data-pview="left">Links</button>
+            <button type="button" class="hud-pill" data-pview="right">Rechts</button>
+            <button type="button" class="hud-pill" data-pview="top">Oben</button>
+            <button type="button" class="hud-pill" data-pview="bottom">Unten</button>
+            <button type="button" class="hud-pill" data-pview="center">Zentrieren</button>
+          </div>
+        </div>
+
+        <div id="paint-hud-bottom" class="viewport-hud-bottom hidden">
+          <div class="hud-hints">
+            <span><kbd>LMT</kbd> Auf Objekt zeichnen</span>
+            <span><kbd>MMT</kbd> Kamera fahren (Vertikal/Horizontal)</span>
+            <span><kbd>RMT</kbd> Objekt drehen</span>
+            <span><kbd>Mausrad</kbd> Zoom</span>
+            <span><kbd>Strg+Z</kbd> Pinsel-Undo</span>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right: Outliner / Paint Target (Top) + Context Inspector / Textures (Bottom) -->
+      <aside id="right-sidebar" class="right-sidebar">
+        <section id="outliner-panel" class="studio-panel outliner-panel"></section>
+        <section id="inspector-panel" class="studio-panel inspector-panel"></section>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Modal Backdrop (Settings, Shortcuts, New Paint Window) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-dialog" class="studio-panel modal-dialog"></div>
+  </div>
+
+  <!-- Hidden file inputs -->
+  <input id="project-file-input" type="file" accept=".json,.aap.json" class="hidden" />
+  <input id="model-file-input" type="file" accept=".vrm,.glb,.gltf,.obj,.fbx,.stl" class="hidden" />
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
