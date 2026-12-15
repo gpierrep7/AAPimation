@@ -2,23 +2,175 @@ import * as THREE from 'three';
 import { mergeGeometries } from '../../vendor/three/BufferGeometryUtils.js';
 
 /**
- * Converts any BufferGeometry into non-indexed form with `position`, `normal`, and `uv`
- * attributes so `mergeGeometries` always succeeds cleanly across mixed primitives.
+ * Computes smooth welded vertex normals with a crease-angle threshold so curved surfaces
+ * look smooth and non-polygonal while sharp architectural edges stay crisp.
  */
-export function normalizeGeometry(geo) {
-  if (!geo) return null;
-  const g = geo.index ? geo.toNonIndexed() : geo.clone();
-  for (const attrName of Object.keys(g.attributes)) {
-    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
-      g.deleteAttribute(attrName);
+export function computeSmoothNormals(geo, creaseAngleDeg = 55) {
+  if (!geo || !geo.attributes?.position) return geo;
+
+  const pos = geo.attributes.position;
+  const count = pos.count;
+  if (count < 3) return geo;
+
+  // Compute flat face normals first
+  const faceNormals = new Float32Array(count * 3);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const fn = new THREE.Vector3();
+
+  if (geo.index) {
+    // Indexed mesh: Three.js built-in computeVertexNormals already averages shared vertices
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  // Non-indexed mesh: weld normals across spatially coincident vertices within creaseAngleDeg
+  const cosThreshold = Math.cos((Math.max(0, Math.min(180, creaseAngleDeg)) * Math.PI) / 180);
+  const buckets = new Map();
+  const keys = new Array(count);
+
+  for (let i = 0; i + 2 < count; i += 3) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    c.fromBufferAttribute(pos, i + 2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    fn.crossVectors(ab, ac);
+    const areaLen = fn.length();
+    if (areaLen > 1e-12) {
+      fn.divideScalar(areaLen);
+    } else {
+      fn.set(0, 1, 0);
+    }
+
+    for (let k = 0; k < 3; k++) {
+      const idx = i + k;
+      const base = idx * 3;
+      faceNormals[base] = fn.x;
+      faceNormals[base + 1] = fn.y;
+      faceNormals[base + 2] = fn.z;
+
+      const vx = pos.getX(idx);
+      const vy = pos.getY(idx);
+      const vz = pos.getZ(idx);
+      const key = `${Math.round(vx * 5000)},${Math.round(vy * 5000)},${Math.round(vz * 5000)}`;
+      keys[idx] = key;
+
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      // Weight by triangle area (areaLen) for higher quality smooth shading
+      list.push(fn.x, fn.y, fn.z, areaLen);
     }
   }
-  if (!g.attributes.normal) {
-    g.computeVertexNormals();
+
+  const outNormals = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const base = i * 3;
+    const fx = faceNormals[base];
+    const fy = faceNormals[base + 1];
+    const fz = faceNormals[base + 2];
+    const list = buckets.get(keys[i]);
+
+    if (!list || list.length <= 4) {
+      outNormals[base] = fx;
+      outNormals[base + 1] = fy;
+      outNormals[base + 2] = fz;
+      continue;
+    }
+
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let j = 0; j < list.length; j += 4) {
+      const nx = list[j];
+      const ny = list[j + 1];
+      const nz = list[j + 2];
+      const w = list[j + 3];
+      const dot = fx * nx + fy * ny + fz * nz;
+      if (dot >= cosThreshold) {
+        sx += nx * w;
+        sy += ny * w;
+        sz += nz * w;
+      }
+    }
+    const len = Math.hypot(sx, sy, sz);
+    if (len > 1e-8) {
+      outNormals[base] = sx / len;
+      outNormals[base + 1] = sy / len;
+      outNormals[base + 2] = sz / len;
+    } else {
+      outNormals[base] = fx;
+      outNormals[base + 1] = fy;
+      outNormals[base + 2] = fz;
+    }
   }
-  if (!g.attributes.uv && g.attributes.position) {
-    const count = g.attributes.position.count;
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNormals, 3));
+  return geo;
+}
+
+function toFloat32Attribute(attr, itemSize) {
+  if (!attr) return null;
+  if (!attr.isInterleavedBufferAttribute && attr.array instanceof Float32Array && attr.itemSize === itemSize) {
+    return new THREE.BufferAttribute(new Float32Array(attr.array), itemSize);
+  }
+  const count = attr.count;
+  const out = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    const base = i * itemSize;
+    out[base] = attr.getX(i);
+    if (itemSize >= 2) out[base + 1] = attr.getY(i);
+    if (itemSize >= 3) out[base + 2] = attr.getZ(i);
+  }
+  return new THREE.BufferAttribute(out, itemSize);
+}
+
+/**
+ * Converts any BufferGeometry into clean non-indexed form with Float32Array `position`,
+ * `normal`, and `uv` attributes while PRESERVING existing smooth vertex normals and
+ * stripping morphTargets / skinning / groups so mergeGeometries never fails on VRM models.
+ */
+export function normalizeGeometry(geo) {
+  if (!geo || !geo.attributes?.position) return null;
+  let working = geo;
+  let tempCloned = false;
+
+  // If indexed geometry lacks normals, compute smooth normals BEFORE converting to non-indexed
+  if (geo.index && !geo.attributes.normal) {
+    working = geo.clone();
+    tempCloned = true;
+    working.computeVertexNormals();
+  }
+
+  const raw = working.index ? working.toNonIndexed() : working;
+  const posAttr = toFloat32Attribute(raw.attributes.position, 3);
+  const normAttr = raw.attributes.normal ? toFloat32Attribute(raw.attributes.normal, 3) : null;
+  const uvAttr = raw.attributes.uv ? toFloat32Attribute(raw.attributes.uv, 2) : null;
+
+  if (raw !== working) raw.dispose();
+  if (tempCloned) working.dispose();
+
+  const g = new THREE.BufferGeometry();
+  g.morphAttributes = {};
+  g.morphTargetsRelative = false;
+  g.setAttribute('position', posAttr);
+
+  if (normAttr) {
+    g.setAttribute('normal', normAttr);
+  } else {
+    computeSmoothNormals(g, 55);
+  }
+
+  if (uvAttr) {
+    g.setAttribute('uv', uvAttr);
+  } else {
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
   }
   return g;
 }
@@ -43,18 +195,21 @@ export function mergeParts(geometries) {
  * Creates a box with optional bevel, centered on X/Z and either centered on Y or resting on Y=0.
  */
 export function createBeveledBox(w, h, d, bevelSize = 0, bevelSegments = 2, centerY = false) {
-  const b = Math.min(Math.max(0, bevelSize), Math.min(w, h, d) * 0.28);
+  const sw = Math.max(0.005, Number(w) || 0.005);
+  const sh = Math.max(0.005, Number(h) || 0.005);
+  const sd = Math.max(0.005, Number(d) || 0.005);
+  const b = Math.min(Math.max(0, bevelSize), Math.min(sw, sh, sd) * 0.28);
   let geo;
 
-  if (b <= 0.002) {
-    geo = new THREE.BoxGeometry(w, h, d);
-    if (!centerY) geo.translate(0, h / 2, 0);
+  if (b <= 0.0008) {
+    geo = new THREE.BoxGeometry(sw, sh, sd);
+    if (!centerY) geo.translate(0, sh / 2, 0);
     return normalizeGeometry(geo);
   }
 
-  const innerW = Math.max(0.02, w - b * 2);
-  const innerH = Math.max(0.02, h - b * 2);
-  const innerD = Math.max(0.02, d - b * 2);
+  const innerW = Math.max(0.002, sw - b * 2);
+  const innerH = Math.max(0.002, sh - b * 2);
+  const innerD = Math.max(0.002, sd - b * 2);
 
   const shape = new THREE.Shape();
   shape.moveTo(-innerW / 2, -innerH / 2);
@@ -68,8 +223,8 @@ export function createBeveledBox(w, h, d, bevelSize = 0, bevelSegments = 2, cent
     bevelEnabled: true,
     bevelThickness: b,
     bevelSize: b,
-    bevelSegments: Math.max(1, Math.min(4, Math.round(bevelSegments))),
-    curveSegments: 4
+    bevelSegments: Math.max(1, Math.min(5, Math.round(bevelSegments))),
+    curveSegments: 8
   });
 
   // Extrude goes along +Z from -b to innerD + b; center on X, Y, Z
@@ -94,8 +249,8 @@ export function createExtrudedProfileGeometry(
   bevelSize = 0.04,
   bevelSegments = 2
 ) {
-  const w = Math.max(0.2, width);
-  const h = Math.max(0.2, height);
+  const w = Math.max(0.01, Number(width) || 0.01);
+  const h = Math.max(0.01, Number(height) || 0.01);
   const hw = w / 2;
   const shape = new THREE.Shape();
 
@@ -185,14 +340,14 @@ export function createExtrudedProfileGeometry(
     }
   }
 
-  const b = Math.min(Math.max(0, bevelSize), Math.min(w, h, depth) * 0.22);
+  const b = Math.min(Math.max(0, bevelSize), Math.min(w, h, Math.max(0.01, depth)) * 0.22);
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: Math.max(0.05, depth),
-    bevelEnabled: b > 0.002,
+    depth: Math.max(0.01, Number(depth) || 0.01),
+    bevelEnabled: b > 0.0008,
     bevelThickness: b,
     bevelSize: b,
-    bevelSegments: Math.max(1, Math.min(4, Math.round(bevelSegments))),
-    curveSegments: 10
+    bevelSegments: Math.max(1, Math.min(5, Math.round(bevelSegments))),
+    curveSegments: 16
   });
 
   // Center X and Z, rest bottom at Y = 0

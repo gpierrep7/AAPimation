@@ -9,11 +9,13 @@ export const TEMPLATE_CATALOG = [
     hasAccent: false,
     defaultColor: '#d9dde6',
     defaultAccent: '#6b7280',
-    defaultParams: { width: 1.4, height: 1.4, depth: 1.4 },
+    defaultParams: { width: 1.4, height: 1.4, depth: 1.4, taperTop: 1.0, roundness: 0 },
     paramDefs: [
-      { key: 'width', label: 'Breite', min: 0.2, max: 12, step: 0.1 },
-      { key: 'height', label: 'Höhe', min: 0.2, max: 12, step: 0.1 },
-      { key: 'depth', label: 'Tiefe', min: 0.2, max: 12, step: 0.1 }
+      { key: 'width', label: 'Breite', min: 0.01, max: 20, step: 0.01, hardMin: 0.005, hardMax: 200 },
+      { key: 'height', label: 'Höhe', min: 0.01, max: 20, step: 0.01, hardMin: 0.005, hardMax: 200 },
+      { key: 'depth', label: 'Tiefe', min: 0.01, max: 20, step: 0.01, hardMin: 0.005, hardMax: 200 },
+      { key: 'taperTop', label: 'Oben verjüngen', min: 0.05, max: 2.5, step: 0.01, hardMin: 0.01, hardMax: 10 },
+      { key: 'roundness', label: 'Kanten-Rundung', min: 0, max: 0.45, step: 0.01, hardMin: 0, hardMax: 0.48 }
     ]
   },
   {
@@ -23,12 +25,13 @@ export const TEMPLATE_CATALOG = [
     hasAccent: false,
     defaultColor: '#a7c4e0',
     defaultAccent: '#475569',
-    defaultParams: { radiusTop: 0.65, radiusBottom: 0.65, height: 1.8, radialSegments: 18 },
+    defaultParams: { radiusTop: 0.65, radiusBottom: 0.65, height: 1.8, radialSegments: 32, arcDeg: 360 },
     paramDefs: [
-      { key: 'radiusTop', label: 'Radius Oben', min: 0.05, max: 5, step: 0.05 },
-      { key: 'radiusBottom', label: 'Radius Unten', min: 0.05, max: 5, step: 0.05 },
-      { key: 'height', label: 'Höhe', min: 0.2, max: 10, step: 0.1 },
-      { key: 'radialSegments', label: 'Segmente', min: 6, max: 32, step: 1 }
+      { key: 'radiusTop', label: 'Radius Oben', min: 0, max: 10, step: 0.01, hardMin: 0, hardMax: 100 },
+      { key: 'radiusBottom', label: 'Radius Unten', min: 0.01, max: 10, step: 0.01, hardMin: 0.005, hardMax: 100 },
+      { key: 'height', label: 'Höhe', min: 0.01, max: 20, step: 0.01, hardMin: 0.005, hardMax: 200 },
+      { key: 'radialSegments', label: 'Segmente', min: 3, max: 64, step: 1, hardMin: 3, hardMax: 96 },
+      { key: 'arcDeg', label: 'Bogenwinkel °', min: 15, max: 360, step: 5, hardMin: 5, hardMax: 360 }
     ]
   },
   {
@@ -38,10 +41,12 @@ export const TEMPLATE_CATALOG = [
     hasAccent: false,
     defaultColor: '#e8a898',
     defaultAccent: '#6b7280',
-    defaultParams: { radius: 0.85, detail: 2 },
+    defaultParams: { radius: 0.85, detail: 3, squashY: 1.0, squashZ: 1.0 },
     paramDefs: [
-      { key: 'radius', label: 'Radius', min: 0.2, max: 5, step: 0.05 },
-      { key: 'detail', label: 'Unterteilung', min: 1, max: 4, step: 1 }
+      { key: 'radius', label: 'Radius', min: 0.01, max: 10, step: 0.01, hardMin: 0.005, hardMax: 100 },
+      { key: 'detail', label: 'Detailgrad', min: 0, max: 5, step: 1, hardMin: 0, hardMax: 5 },
+      { key: 'squashY', label: 'Höhen-Faktor Y', min: 0.05, max: 3.0, step: 0.01, hardMin: 0.01, hardMax: 20 },
+      { key: 'squashZ', label: 'Tiefen-Faktor Z', min: 0.05, max: 3.0, step: 0.01, hardMin: 0.01, hardMax: 20 }
     ]
   },
   {
@@ -53,9 +58,9 @@ export const TEMPLATE_CATALOG = [
     defaultAccent: '#2b313c',
     defaultParams: { width: 10, depth: 10, thickness: 0.16 },
     paramDefs: [
-      { key: 'width', label: 'Breite', min: 1, max: 30, step: 0.5 },
-      { key: 'depth', label: 'Tiefe', min: 1, max: 30, step: 0.5 },
-      { key: 'thickness', label: 'Dicke', min: 0.05, max: 1.5, step: 0.02 }
+      { key: 'width', label: 'Breite', min: 0.05, max: 50, step: 0.05, hardMin: 0.01, hardMax: 500 },
+      { key: 'depth', label: 'Tiefe', min: 0.05, max: 50, step: 0.05, hardMin: 0.01, hardMax: 500 },
+      { key: 'thickness', label: 'Dicke', min: 0.005, max: 5, step: 0.005, hardMin: 0.002, hardMax: 50 }
     ]
   },
   {
@@ -67,8 +72,8 @@ export const TEMPLATE_CATALOG = [
     defaultAccent: '#8c6b43',
     defaultParams: { width: 1.8, height: 1.6 },
     paramDefs: [
-      { key: 'width', label: 'Profil-Breite', min: 0.4, max: 6, step: 0.1 },
-      { key: 'height', label: 'Profil-Höhe', min: 0.4, max: 6, step: 0.1 }
+      { key: 'width', label: 'Profil-Breite', min: 0.02, max: 15, step: 0.01, hardMin: 0.01, hardMax: 200 },
+      { key: 'height', label: 'Profil-Höhe', min: 0.02, max: 15, step: 0.01, hardMin: 0.01, hardMax: 200 }
     ]
   },
 
@@ -170,7 +175,7 @@ export const TEMPLATE_CATALOG = [
     defaultParams: { radius: 1.0, detail: 1, roughness: 0.32, seed: 12 },
     paramDefs: [
       { key: 'radius', label: 'Größe', min: 0.3, max: 4.0, step: 0.05 },
-      { key: 'detail', label: 'Facetten', min: 1, max: 2, step: 1 },
+      { key: 'detail', label: 'Facetten', min: 1, max: 3, step: 1 },
       { key: 'roughness', label: 'Kantigkeit', min: 0.05, max: 0.55, step: 0.02 },
       { key: 'seed', label: 'Form-Seed', min: 1, max: 99, step: 1 }
     ]
@@ -184,6 +189,17 @@ export const TEMPLATE_CATALOG = [
     defaultColor: '#ffffff',
     defaultAccent: '#64748b',
     defaultParams: { assetId: '', fileName: '', format: '', useOriginalMaterials: true },
+    paramDefs: []
+  },
+  {
+    type: 'custom_mesh',
+    label: 'Bearbeitetes Mesh',
+    category: 'Bearbeitet',
+    hideFromPalette: true,
+    hasAccent: false,
+    defaultColor: '#d9dde6',
+    defaultAccent: '#64748b',
+    defaultParams: { assetId: '', useOriginalMaterials: false, meshOrigin: 'cut' },
     paramDefs: []
   }
 ];

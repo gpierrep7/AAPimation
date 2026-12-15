@@ -42,12 +42,21 @@ export function initWindowTabBar(barEl) {
         ${state.windows
           .map((w) => {
             const isActive = w.id === state.activeWindowId;
-            const icon = w.kind === 'model' ? '🧊' : w.paintTarget === 'bubble' ? '🫧' : '🎨';
-            const canClose = w.kind === 'paint' || modelCount > 1;
+            const icon =
+              w.kind === 'model'
+                ? '🧊'
+                : w.kind === 'animation'
+                  ? '🎬'
+                  : w.paintTarget === 'bubble'
+                    ? '🫧'
+                    : '🎨';
+            const canClose = w.kind === 'paint' || w.kind === 'animation' || modelCount > 1;
+            const kindClass =
+              w.kind === 'paint' ? 'kind-paint' : w.kind === 'animation' ? 'kind-anim' : '';
 
             if (editingWinId === w.id) {
               return `
-                <div class="window-tab ${isActive ? 'active' : ''}" data-wid="${w.id}">
+                <div class="window-tab ${isActive ? 'active' : ''} ${kindClass}" data-wid="${w.id}">
                   <span class="window-tab-icon">${icon}</span>
                   <input type="text" class="window-tab-rename-input" data-rename-input="${w.id}" value="${escapeHtml(w.title)}" />
                 </div>
@@ -55,7 +64,7 @@ export function initWindowTabBar(barEl) {
             }
 
             return `
-              <div class="window-tab ${isActive ? 'active' : ''} ${w.kind === 'paint' ? 'kind-paint' : ''}" data-wid="${w.id}" title="Klicken zum Wechseln · Doppelklick zum Umbenennen">
+              <div class="window-tab ${isActive ? 'active' : ''} ${kindClass}" data-wid="${w.id}" title="Klicken zum Wechseln · Doppelklick zum Umbenennen">
                 <span class="window-tab-icon">${icon}</span>
                 <span class="window-tab-title">${escapeHtml(w.title)}</span>
                 <button type="button" class="window-tab-mini" data-rename-btn="${w.id}" title="Fenster umbenennen">✎</button>
@@ -73,6 +82,7 @@ export function initWindowTabBar(barEl) {
       <div class="window-bar-actions">
         <button type="button" id="wb-add-model" class="btn btn-compact" title="Neues Model-Fenster hinzufügen">+ Model</button>
         <button type="button" id="wb-add-paint" class="btn btn-compact btn-teal" title="Zeichen-Fenster oder Texturblase hinzufügen">+ Zeichnen</button>
+        <button type="button" id="wb-add-anim" class="btn btn-compact btn-anim" title="Separates Animations-Fenster öffnen (verbraucht im Hintergrund keine Leistung)">+ Animation</button>
         <button type="button" id="wb-toggle-collapse" class="btn btn-compact" title="Fensterleiste einklappen">▲ Einklappen</button>
       </div>
     `;
@@ -143,6 +153,10 @@ export function initWindowTabBar(barEl) {
 
     barEl.querySelector('#wb-add-paint')?.addEventListener('click', () => {
       store.getState().setActiveModal('new-paint-window');
+    });
+
+    barEl.querySelector('#wb-add-anim')?.addEventListener('click', () => {
+      store.getState().addAnimationWindow();
     });
 
     barEl.querySelector('#wb-toggle-collapse')?.addEventListener('click', () => {

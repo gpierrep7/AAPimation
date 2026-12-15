@@ -1,5 +1,7 @@
 import { store } from '../store.js';
 import { TEMPLATE_MAP } from '../geometry/catalog.js';
+import { getAsset } from '../import/assetRegistry.js';
+import { exportTexturePng } from '../export/modelExporter.js';
 
 function radToDeg(r) {
   return Number(((r * 180) / Math.PI).toFixed(1));
@@ -16,7 +18,7 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-export function initRightSidebar(outlinerEl, inspectorEl) {
+export function initRightSidebar(outlinerEl, inspectorEl, onTriggerTextureUpload) {
   let sliderHistoryArmed = false;
 
   function armHistoryOnce() {
@@ -50,11 +52,14 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
                 .map((obj) => {
                   const def = TEMPLATE_MAP[obj.type];
                   const isSel = obj.id === state.selectedId;
+                  const fuseIdx = state.transformMode === 'fuse' ? state.fuseSelectedIds.indexOf(obj.id) : -1;
+                  const isFuseSel = fuseIdx >= 0;
                   return `
-                    <div class="outliner-item ${isSel ? 'selected' : ''}" data-oid="${obj.id}">
+                    <div class="outliner-item ${isSel ? 'selected' : ''} ${isFuseSel ? 'fuse-selected' : ''}" data-oid="${obj.id}">
                       <button type="button" class="mini-icon-btn" data-vis="${obj.id}" title="${obj.visible ? 'Ausblenden' : 'Einblenden'}">
                         ${obj.visible ? '👁' : '◌'}
                       </button>
+                      ${isFuseSel ? `<span class="fuse-order-badge">${fuseIdx + 1}</span>` : ''}
                       <span class="outliner-item-name" title="Doppelklick zum Umbenennen">${escapeHtml(obj.name)}</span>
                       <span class="outliner-item-type">${escapeHtml(def?.label || obj.type)}</span>
                       <button type="button" class="mini-icon-btn" data-del="${obj.id}" title="Löschen (X)">✕</button>
@@ -75,7 +80,12 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
       const id = row.dataset.oid;
       row.addEventListener('click', (e) => {
         if (e.target.closest('[data-vis]') || e.target.closest('[data-del]')) return;
-        store.getState().selectObject(id);
+        const s = store.getState();
+        if (s.transformMode === 'fuse') {
+          s.toggleFuseCandidate(id);
+        } else {
+          s.selectObject(id);
+        }
       });
 
       const nameEl = row.querySelector('.outliner-item-name');
@@ -182,7 +192,7 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
         </div>
       </div>
 
-      <!-- Objektname -->
+      <!-- Objektname, Import-Optionen & Textur -->
       <div class="inspector-section">
         <div class="control-row">
           <span class="control-label">Name</span>
@@ -198,19 +208,62 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
               <span>Original-Material</span>
             </label>
           </div>
+          <div class="control-row">
+            <span class="control-label">Oberfläche</span>
+            <label class="switch-label" title="Berechnet weiche Normalen für kantige 3D-Imports">
+              <input type="checkbox" id="imp-smooth" ${obj.params?.smoothShading ? 'checked' : ''} />
+              <span>Glätten (Smooth)</span>
+            </label>
+          </div>
         `
-            : ''
-        }
-        ${
-          obj.textureDataUrl
+            : obj.type === 'custom_mesh'
             ? `
+          ${
+            (obj.params?.partCount || 1) > 1
+              ? `
+            <div class="control-row" style="margin-top:4px;">
+              <span class="control-label">${obj.params?.meshOrigin === 'fuse' ? 'Fusioniert' : 'Geschnitten'} (${obj.params.partCount} Teile)</span>
+              <label class="switch-label">
+                <input type="checkbox" id="imp-orig-mats" ${obj.params?.useOriginalMaterials !== false ? 'checked' : ''} />
+                <span>Einzelteil-Farben</span>
+              </label>
+            </div>
+          `
+              : ''
+          }
           <div class="control-row" style="margin-top:4px;">
-            <span class="control-label" style="color:var(--teal);">✓ Eigene Textur aktiv</span>
-            <button type="button" id="insp-clear-tex" class="btn" style="padding:3px 7px;font-size:11px;">Entfernen</button>
+            <span class="control-label">Oberfläche</span>
+            <label class="switch-label">
+              <input type="checkbox" id="imp-smooth" ${obj.params?.smoothShading ? 'checked' : ''} />
+              <span>Glätten (Smooth)</span>
+            </label>
           </div>
         `
             : ''
         }
+        ${(() => {
+          const importedAsset = obj.params?.assetId ? getAsset(obj.params.assetId) : null;
+          const importedTex = importedAsset?.parts?.find((p) => p.mapDataUrl)?.mapDataUrl || null;
+          const exportableTex = obj.textureDataUrl || importedTex;
+          return `
+            <div class="control-row" style="margin-top:5px;">
+              <span class="control-label">${obj.textureDataUrl ? '<span style="color:var(--teal);">✓ Textur aktiv</span>' : 'Textur'}</span>
+              <div class="tex-action-group">
+                <button type="button" id="insp-load-tex" class="btn btn-compact" title="Bilddatei (.png, .jpg, .webp) direkt als Textur laden">🖼 Laden</button>
+                ${
+                  exportableTex
+                    ? `<button type="button" id="insp-export-tex" class="btn btn-compact" title="Objekt-Textur als PNG speichern">⬇ PNG</button>`
+                    : ''
+                }
+                ${
+                  obj.textureDataUrl
+                    ? `<button type="button" id="insp-clear-tex" class="btn btn-compact btn-danger" title="Eigene Textur entfernen">✕</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          `;
+        })()}
       </div>
 
       <!-- Transform -->
@@ -249,7 +302,7 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
               (ax, i) => `
             <div class="axis-input-wrap">
               <span class="axis-tag axis-${ax.toLowerCase()}">${ax}</span>
-              <input type="number" step="0.1" min="0.05" class="num-input" data-vec="scale" data-idx="${i}" value="${Number(obj.scale[i]).toFixed(2)}" />
+              <input type="number" step="0.01" min="0.001" class="num-input" data-vec="scale" data-idx="${i}" value="${Number(obj.scale[i]).toFixed(2)}" />
             </div>
           `
             )
@@ -257,7 +310,7 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
         </div>
       </div>
 
-      <!-- Vorlagen-Parameter -->
+      <!-- Vorlagen-Parameter (Form & Maße mit Slider + direkter Zahleneingabe) -->
       ${
         def.paramDefs && def.paramDefs.length > 0
           ? `
@@ -265,13 +318,18 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
           <div class="inspector-section-title"><span>Form &amp; Maße</span></div>
           ${def.paramDefs
             .map((p) => {
-              const val = Number(obj.params[p.key] ?? 1);
+              const val = Number(obj.params[p.key] ?? def.defaultParams?.[p.key] ?? 1);
+              const hardMin = p.hardMin ?? p.min;
+              const hardMax = p.hardMax ?? Math.max(p.max * 4, p.max);
+              const decimals = p.step < 0.01 ? 3 : p.step < 1 ? 2 : 0;
+              const formatted = decimals > 0 ? val.toFixed(decimals) : Math.round(val);
+              const clampedSlider = Math.min(p.max, Math.max(p.min, val));
               return `
                 <div class="control-row">
                   <span class="control-label">${p.label}</span>
                   <div class="control-right">
-                    <input type="range" class="range-slider" data-param="${p.key}" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}" />
-                    <span class="val-pill">${p.step < 1 ? val.toFixed(2) : Math.round(val)}</span>
+                    <input type="range" class="range-slider" data-param="${p.key}" min="${p.min}" max="${p.max}" step="${p.step}" value="${clampedSlider}" />
+                    <input type="number" class="val-num-input" data-param-num="${p.key}" min="${hardMin}" max="${hardMax}" step="${p.step}" value="${formatted}" title="Direkt Zahl eingeben" />
                   </div>
                 </div>
               `;
@@ -282,9 +340,15 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
           : ''
       }
 
-      <!-- Anime Cel-Shading & Inverted-Hull Outline -->
+      <!-- Cel-Shading & Inverted-Hull Outline -->
       <div class="inspector-section">
-        <div class="inspector-section-title"><span>Anime Cel-Shading &amp; Outline</span></div>
+        <div class="inspector-section-title">
+          <span>Cel-Shading &amp; Outline</span>
+          <label class="switch-label">
+            <input type="checkbox" id="mat-cel-on" ${obj.material.celEnabled !== false ? 'checked' : ''} />
+            <span>Cel-Shading</span>
+          </label>
+        </div>
 
         <div class="control-row">
           <span class="control-label">Basisfarbe</span>
@@ -306,21 +370,67 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
             : ''
         }
 
-        <div class="control-row">
-          <span class="control-label">Cel-Stufen</span>
-          <div class="control-right">
-            <input type="range" id="mat-steps" class="range-slider" min="2" max="5" step="1" value="${obj.material.celSteps}" />
-            <span class="val-pill">${obj.material.celSteps}</span>
-          </div>
-        </div>
+        ${
+          obj.material.celEnabled !== false
+            ? (() => {
+                const stepsVal = Math.max(2, Math.round(Number(obj.material.celSteps ?? 3)));
+                const smoothVal = Math.round(Number(obj.material.celSmoothness ?? 0) * 100);
+                const contrastVal = Number(obj.material.celContrast ?? 0.9);
+                const modeLabel =
+                  stepsVal <= 5 && smoothVal < 25
+                    ? 'Klassisch'
+                    : stepsVal <= 16 && smoothVal < 65
+                      ? 'Abgestuft'
+                      : 'Weich / Fließend';
+                return `
+                  <div class="control-row">
+                    <span class="control-label">Cel-Stufen</span>
+                    <div class="control-right">
+                      <input type="range" id="mat-steps" class="range-slider" min="2" max="64" step="1" value="${Math.min(64, stepsVal)}" />
+                      <input type="number" id="mat-steps-num" class="val-num-input" min="2" max="128" step="1" value="${stepsVal}" title="2–5 klassisch · ab 16+ fließend" />
+                    </div>
+                  </div>
+                  <div class="control-row" style="margin-top:-3px;margin-bottom:6px;">
+                    <span class="control-label" style="font-size:10.5px;">Shading-Stil</span>
+                    <span id="mat-cel-badge" class="cel-mode-tag">${modeLabel}</span>
+                  </div>
 
-        <div class="control-row">
-          <span class="control-label">Schatten-Tiefe</span>
-          <div class="control-right">
-            <input type="range" id="mat-shadow" class="range-slider" min="0.2" max="0.9" step="0.05" value="${obj.material.shadowStrength}" />
-            <span class="val-pill">${Number(obj.material.shadowStrength).toFixed(2)}</span>
-          </div>
-        </div>
+                  <div class="control-row">
+                    <span class="control-label">Übergang (Weich)</span>
+                    <div class="control-right">
+                      <input type="range" id="mat-smooth" class="range-slider" min="0" max="100" step="1" value="${smoothVal}" />
+                      <span class="val-pill">${smoothVal}%</span>
+                    </div>
+                  </div>
+
+                  <div class="control-row">
+                    <span class="control-label">Schatten-Tiefe</span>
+                    <div class="control-right">
+                      <input type="range" id="mat-shadow" class="range-slider" min="0" max="0.95" step="0.01" value="${Number(obj.material.shadowStrength ?? 0.55)}" />
+                      <input type="number" id="mat-shadow-num" class="val-num-input" min="0" max="0.95" step="0.01" value="${Number(obj.material.shadowStrength ?? 0.55).toFixed(2)}" />
+                    </div>
+                  </div>
+
+                  <div class="control-row">
+                    <span class="control-label">Licht-Kontrast</span>
+                    <div class="control-right">
+                      <input type="range" id="mat-contrast" class="range-slider" min="0.3" max="2.2" step="0.05" value="${contrastVal}" />
+                      <input type="number" id="mat-contrast-num" class="val-num-input" min="0.25" max="2.5" step="0.05" value="${contrastVal.toFixed(2)}" />
+                    </div>
+                  </div>
+                `;
+              })()
+            : `
+              <div class="control-row">
+                <span class="control-label">Rauheit (Glatt)</span>
+                <div class="control-right">
+                  <input type="range" id="mat-roughness" class="range-slider" min="0.05" max="1" step="0.01" value="${Number(obj.material.roughness ?? 0.82)}" />
+                  <input type="number" id="mat-roughness-num" class="val-num-input" min="0.05" max="1" step="0.01" value="${Number(obj.material.roughness ?? 0.82).toFixed(2)}" />
+                </div>
+              </div>
+              <div class="tool-options-hint" style="margin-bottom:4px;">Klassisches Cel-Shading ist deaktiviert — weiches 3D-Standard-Shading aktiv.</div>
+            `
+        }
 
         <hr style="border:none;border-top:1px solid var(--border);margin:8px 0;" />
 
@@ -336,12 +446,15 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
           <span class="control-label">Outline-Dicke</span>
           <div class="control-right">
             <input type="range" id="out-thick" class="range-slider" min="0.002" max="0.12" step="0.002" value="${obj.outline.thickness}" />
-            <span class="val-pill">${Number(obj.outline.thickness).toFixed(3)}</span>
+            <input type="number" id="out-thick-num" class="val-num-input" min="0.001" max="0.5" step="0.002" value="${Number(obj.outline.thickness).toFixed(3)}" />
           </div>
         </div>
       </div>
 
       <!-- Modifikatoren -->
+      ${
+        obj.type !== 'custom_mesh'
+          ? `
       <div class="inspector-section">
         <div class="inspector-section-title">
           <span>Modifikator: Abschrägen (Bevel)</span>
@@ -371,6 +484,9 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
             : ''
         }
       </div>
+      `
+          : ''
+      }
 
       ${
         showExtrudeCard
@@ -505,6 +621,37 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
       );
     });
 
+    inspectorEl.querySelector('#imp-smooth')?.addEventListener('change', (e) => {
+      store.getState().updateObject(
+        obj.id,
+        (d) => {
+          d.params.smoothShading = e.target.checked;
+          return d;
+        },
+        true
+      );
+    });
+
+    inspectorEl.querySelector('#insp-load-tex')?.addEventListener('click', () => {
+      if (onTriggerTextureUpload) onTriggerTextureUpload('model');
+    });
+
+    inspectorEl.querySelector('#insp-export-tex')?.addEventListener('click', async () => {
+      const s = store.getState();
+      const cur = s.objects.find((o) => o.id === obj.id) || obj;
+      const asset = cur.params?.assetId ? getAsset(cur.params.assetId) : null;
+      const texUrl = cur.textureDataUrl || asset?.parts?.find((p) => p.mapDataUrl)?.mapDataUrl;
+      if (!texUrl) return;
+      try {
+        const res = await exportTexturePng(texUrl, `${cur.name}_Textur.png`, s.fileSettings);
+        if (!res.cancelled) {
+          s.showToast(`Textur gespeichert: ${res.location}`, 'success');
+        }
+      } catch (err) {
+        s.showToast(`Textur-Export fehlgeschlagen: ${err.message}`, 'error');
+      }
+    });
+
     inspectorEl.querySelector('#insp-clear-tex')?.addEventListener('click', () => {
       store.getState().updateObject(obj.id, { textureDataUrl: null, texturePresetId: null }, true);
       store.getState().showToast('Textur entfernt', 'info');
@@ -522,7 +669,7 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
         const idx = Number(inp.dataset.idx);
         let val = Number(inp.value) || 0;
         if (vecKey === 'rotation') val = degToRad(val);
-        if (vecKey === 'scale') val = Math.max(0.05, val);
+        if (vecKey === 'scale') val = Math.max(0.001, val);
 
         store.getState().updateObject(
           obj.id,
@@ -535,21 +682,50 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
       });
     });
 
-    // Dynamic template params
+    // Dynamic template params (paired Slider + Direct Numeric Input)
     inspectorEl.querySelectorAll('[data-param]').forEach((sl) => {
+      const pKey = sl.dataset.param;
+      const pDef = (def.paramDefs || []).find((d) => d.key === pKey) || { min: 0.01, max: 100, step: 0.01 };
+      const numInp = inspectorEl.querySelector(`[data-param-num="${pKey}"]`);
+      const decimals = pDef.step < 0.01 ? 3 : pDef.step < 1 ? 2 : 0;
+
       sl.addEventListener('pointerdown', armHistoryOnce);
       sl.addEventListener('input', () => {
-        const pKey = sl.dataset.param;
         const val = Number(sl.value);
-        const step = Number(sl.step || 1);
-        const pill = sl.parentElement.querySelector('.val-pill');
-        if (pill) pill.textContent = step < 1 ? val.toFixed(2) : Math.round(val);
-
+        if (numInp) numInp.value = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
         store.getState().updateObject(obj.id, (draft) => {
           draft.params[pKey] = val;
           return draft;
         });
       });
+
+      if (numInp) {
+        const applyTyped = (commitHistory) => {
+          const parsed = Number(String(numInp.value).replace(',', '.'));
+          if (!Number.isFinite(parsed)) return;
+          const hardMin = pDef.hardMin ?? pDef.min;
+          const hardMax = pDef.hardMax ?? Math.max(pDef.max * 4, pDef.max);
+          const clamped = Math.min(hardMax, Math.max(hardMin, parsed));
+          const finalVal = pDef.step >= 1 ? Math.round(clamped) : Number(clamped.toFixed(4));
+          sl.value = String(Math.min(pDef.max, Math.max(pDef.min, finalVal)));
+          store.getState().updateObject(
+            obj.id,
+            (draft) => {
+              draft.params[pKey] = finalVal;
+              return draft;
+            },
+            commitHistory
+          );
+        };
+        numInp.addEventListener('input', () => applyTyped(false));
+        numInp.addEventListener('change', () => {
+          applyTyped(true);
+          const cur = Number(store.getState().objects.find((o) => o.id === obj.id)?.params?.[pKey]);
+          if (Number.isFinite(cur)) {
+            numInp.value = decimals > 0 ? cur.toFixed(decimals) : String(Math.round(cur));
+          }
+        });
+      }
     });
 
     // Material & Outline
@@ -566,6 +742,17 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
     bindColor('#mat-accent', (d, v) => { d.material.accentColor = v; return d; });
     bindColor('#out-color', (d, v) => { d.outline.color = v; return d; });
 
+    const refreshCelBadge = () => {
+      const badge = inspectorEl.querySelector('#mat-cel-badge');
+      if (!badge) return;
+      const curObj = store.getState().objects.find((o) => o.id === obj.id);
+      if (!curObj) return;
+      const st = Math.round(Number(curObj.material.celSteps ?? 3));
+      const sm = Math.round(Number(curObj.material.celSmoothness ?? 0) * 100);
+      badge.textContent =
+        st <= 5 && sm < 25 ? 'Klassisch' : st <= 16 && sm < 65 ? 'Abgestuft' : 'Weich / Fließend';
+    };
+
     const bindSlider = (sel, fixed, suffix, pathFn) => {
       const sl = inspectorEl.querySelector(sel);
       if (!sl) return;
@@ -575,12 +762,46 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
         const pill = sl.parentElement.querySelector('.val-pill');
         if (pill) pill.textContent = (fixed ? val.toFixed(fixed) : val) + suffix;
         store.getState().updateObject(obj.id, (draft) => pathFn(draft, val));
+        refreshCelBadge();
       });
     };
 
-    bindSlider('#mat-steps', 0, '', (d, v) => { d.material.celSteps = v; return d; });
-    bindSlider('#mat-shadow', 2, '', (d, v) => { d.material.shadowStrength = v; return d; });
-    bindSlider('#out-thick', 3, '', (d, v) => { d.outline.thickness = v; return d; });
+    const bindSliderAndNum = (slSel, numSel, minVal, maxVal, fixed, pathFn) => {
+      const sl = inspectorEl.querySelector(slSel);
+      const num = inspectorEl.querySelector(numSel);
+      if (!sl) return;
+      sl.addEventListener('pointerdown', armHistoryOnce);
+      sl.addEventListener('input', () => {
+        const val = Number(sl.value);
+        if (num) num.value = fixed > 0 ? val.toFixed(fixed) : String(Math.round(val));
+        store.getState().updateObject(obj.id, (draft) => pathFn(draft, val));
+        refreshCelBadge();
+      });
+      if (num) {
+        const applyVal = (commit) => {
+          const parsed = Number(String(num.value).replace(',', '.'));
+          if (!Number.isFinite(parsed)) return;
+          const clamped = Math.min(maxVal, Math.max(minVal, parsed));
+          const v = fixed === 0 ? Math.round(clamped) : Number(clamped.toFixed(fixed));
+          sl.value = String(Math.min(Number(sl.max), Math.max(Number(sl.min), v)));
+          store.getState().updateObject(obj.id, (draft) => pathFn(draft, v), commit);
+          refreshCelBadge();
+        };
+        num.addEventListener('input', () => applyVal(false));
+        num.addEventListener('change', () => applyVal(true));
+      }
+    };
+
+    inspectorEl.querySelector('#mat-cel-on')?.addEventListener('change', (e) => {
+      store.getState().updateObject(obj.id, (d) => { d.material.celEnabled = e.target.checked; return d; }, true);
+    });
+
+    bindSliderAndNum('#mat-steps', '#mat-steps-num', 2, 128, 0, (d, v) => { d.material.celSteps = v; return d; });
+    bindSlider('#mat-smooth', 0, '%', (d, v) => { d.material.celSmoothness = Number((v / 100).toFixed(2)); return d; });
+    bindSliderAndNum('#mat-shadow', '#mat-shadow-num', 0, 0.95, 2, (d, v) => { d.material.shadowStrength = v; return d; });
+    bindSliderAndNum('#mat-contrast', '#mat-contrast-num', 0.25, 2.5, 2, (d, v) => { d.material.celContrast = v; return d; });
+    bindSliderAndNum('#mat-roughness', '#mat-roughness-num', 0.05, 1.0, 2, (d, v) => { d.material.roughness = v; return d; });
+    bindSliderAndNum('#out-thick', '#out-thick-num', 0.001, 0.5, 3, (d, v) => { d.outline.thickness = v; return d; });
 
     inspectorEl.querySelector('#out-enabled')?.addEventListener('change', (e) => {
       store.getState().updateObject(obj.id, (d) => { d.outline.enabled = e.target.checked; return d; }, true);
@@ -643,6 +864,8 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
     const outSig = JSON.stringify({
       winId: activeWin.id,
       selectedId: state.selectedId,
+      transformMode: state.transformMode,
+      fuseSelectedIds: state.fuseSelectedIds,
       filter: state.outlinerFilter,
       items: state.objects.map((o) => [o.id, o.name, o.type, o.visible])
     });
@@ -667,6 +890,9 @@ export function initRightSidebar(outlinerEl, inspectorEl) {
           name: selectedObj.name,
           hasTex: Boolean(selectedObj.textureDataUrl),
           origMats: selectedObj.params?.useOriginalMaterials !== false,
+          smoothShading: Boolean(selectedObj.params?.smoothShading),
+          assetRev: state.assetRevision || 0,
+          celOn: selectedObj.material?.celEnabled !== false,
           bevelOn: selectedObj.modifiers.bevel.enabled,
           extOn: selectedObj.modifiers.extrude.enabled,
           arrOn: selectedObj.modifiers.array.enabled

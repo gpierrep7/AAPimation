@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   normalizeGeometry,
   mergeParts,
+  computeSmoothNormals,
   createBeveledBox,
   createExtrudedProfileGeometry,
   applyArrayModifier
@@ -199,20 +200,20 @@ function buildTree(params) {
   const accent = [];
 
   const trunkH = height * 0.56;
-  const trunk = new THREE.CylinderGeometry(crownR * 0.14, crownR * 0.24, trunkH, 9);
+  const trunk = new THREE.CylinderGeometry(crownR * 0.14, crownR * 0.24, trunkH, 14);
   trunk.translate(0, trunkH / 2, 0);
   accent.push(trunk);
 
   // Two stylized branches
   for (let b = 0; b < 2; b++) {
-    const br = new THREE.CylinderGeometry(crownR * 0.07, crownR * 0.11, trunkH * 0.45, 7);
+    const br = new THREE.CylinderGeometry(crownR * 0.07, crownR * 0.11, trunkH * 0.45, 10);
     br.rotateZ((b === 0 ? 1 : -1) * 0.52);
     br.rotateY(b * 2.1 + rand() * 0.8);
     br.translate((b === 0 ? -1 : 1) * crownR * 0.28, trunkH * 0.72, 0);
     accent.push(br);
   }
 
-  // Stylized anime foliage clusters
+  // Stylized anime foliage clusters (higher subdivision + smooth welded normals)
   const puffs = [
     { x: 0, y: trunkH + crownR * 0.52, z: 0, s: 1.0 },
     { x: crownR * 0.58, y: trunkH + crownR * 0.15, z: crownR * 0.22, s: 0.74 },
@@ -222,13 +223,22 @@ function buildTree(params) {
   ];
 
   for (const p of puffs) {
-    const ico = new THREE.IcosahedronGeometry(crownR * p.s * 0.78, 1);
+    const ico = new THREE.IcosahedronGeometry(crownR * p.s * 0.78, 2);
     const pos = ico.attributes.position;
+    const jitterByPos = new Map();
     for (let i = 0; i < pos.count; i++) {
-      const jitter = 0.88 + rand() * 0.24;
-      pos.setXYZ(i, pos.getX(i) * jitter, pos.getY(i) * (0.85 + rand() * 0.15), pos.getZ(i) * jitter);
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const key = `${Math.round(vx * 500)},${Math.round(vy * 500)},${Math.round(vz * 500)}`;
+      let j = jitterByPos.get(key);
+      if (!j) {
+        j = [0.9 + rand() * 0.2, 0.86 + rand() * 0.16];
+        jitterByPos.set(key, j);
+      }
+      pos.setXYZ(i, vx * j[0], vy * j[1], vz * j[0]);
     }
-    ico.computeVertexNormals();
+    computeSmoothNormals(ico, 85);
     ico.translate(
       p.x + (rand() - 0.5) * 0.18,
       p.y + (rand() - 0.5) * 0.14,
@@ -249,7 +259,7 @@ function buildUtilityPole(params, bevelSize) {
   const accent = [];
 
   // Concrete tapered main pole
-  const pole = new THREE.CylinderGeometry(0.11, 0.18, height, 12);
+  const pole = new THREE.CylinderGeometry(0.11, 0.18, height, 20);
   pole.translate(0, height / 2, 0);
   primary.push(pole);
 
@@ -266,7 +276,7 @@ function buildUtilityPole(params, bevelSize) {
     }
     // Ceramic insulators on top of crossarm
     for (let k = -1; k <= 1; k++) {
-      const ins = new THREE.CylinderGeometry(0.038, 0.048, 0.12, 8);
+      const ins = new THREE.CylinderGeometry(0.038, 0.048, 0.12, 12);
       ins.translate(k * (armW * 0.38), ay + 0.1, 0.1);
       primary.push(ins);
     }
@@ -281,7 +291,7 @@ function buildUtilityPole(params, bevelSize) {
 
   // Pole-mounted transformer cylinder
   if (hasTrafo) {
-    const trafo = new THREE.CylinderGeometry(0.24, 0.24, 0.68, 12);
+    const trafo = new THREE.CylinderGeometry(0.24, 0.24, 0.68, 20);
     trafo.translate(0, height * 0.63, -0.34);
     accent.push(trafo);
     // Support bracket
@@ -293,7 +303,7 @@ function buildUtilityPole(params, bevelSize) {
 
 function buildRock(params) {
   const radius = Number(params.radius ?? 1.0);
-  const detail = Math.max(1, Math.min(2, Math.round(params.detail ?? 1)));
+  const detail = Math.max(1, Math.min(3, Math.round(params.detail ?? 1)));
   const roughness = Number(params.roughness ?? 0.32);
   const seed = Number(params.seed ?? 12);
 
@@ -343,7 +353,7 @@ export function buildObjectGeometries(obj) {
 
   let result;
 
-  if (obj.type === 'imported') {
+  if (obj.type === 'imported' || obj.type === 'custom_mesh') {
     const asset = getAsset(params.assetId);
     if (!asset) {
       const fallback = ensureCleanUVs(createBeveledBox(1.2, 1.2, 1.2, bevelSize, bevelSegs, false), true);
@@ -353,11 +363,24 @@ export function buildObjectGeometries(obj) {
     if (!asset.hasOriginalUv) {
       ensureCleanUVs(baseGeo, true);
     }
+    if (params.smoothShading === true) {
+      computeSmoothNormals(baseGeo, 72);
+    }
     const arrayed = applyArrayModifier(baseGeo, null, arrayMod);
+    const partsOut =
+      arrayMod.enabled && (arrayMod.count || 1) > 1
+        ? null
+        : params.smoothShading === true && asset.parts
+          ? asset.parts.map((p) => {
+              const g = p.geo.clone();
+              computeSmoothNormals(g, 72);
+              return { ...p, geo: g, _tempCloned: true };
+            })
+          : asset.parts;
     return {
       primaryGeo: arrayed.primaryGeo,
       accentGeo: null,
-      importedParts: arrayMod.enabled && (arrayMod.count || 1) > 1 ? null : asset.parts,
+      importedParts: partsOut,
       uvMode: asset.hasOriginalUv ? 'original' : 'atlas'
     };
   }
@@ -375,37 +398,68 @@ export function buildObjectGeometries(obj) {
   } else {
     switch (obj.type) {
       case 'box': {
-        const w = Number(params.width ?? 1.4);
-        const h = Number(params.height ?? 1.4);
-        const d = Number(params.depth ?? 1.4);
-        result = {
-          primaryGeo: createBeveledBox(w, h, d, bevelSize, bevelSegs, false),
-          accentGeo: null
-        };
+        const w = Math.max(0.005, Number(params.width ?? 1.4));
+        const h = Math.max(0.005, Number(params.height ?? 1.4));
+        const d = Math.max(0.005, Number(params.depth ?? 1.4));
+        const taperTop = Math.max(0.01, Number(params.taperTop ?? 1.0));
+        const roundness = Math.max(0, Math.min(0.48, Number(params.roundness ?? 0)));
+        const effectiveBevel = Math.max(bevelSize, roundness * Math.min(w, h, d));
+        const effectiveSegs = roundness > 0.001 ? Math.max(2, bevelSegs) : bevelSegs;
+        const geo = createBeveledBox(w, h, d, effectiveBevel, effectiveSegs, false);
+        if (Math.abs(taperTop - 1.0) > 0.001) {
+          const pos = geo.attributes.position;
+          for (let i = 0; i < pos.count; i++) {
+            const y = pos.getY(i);
+            const t = Math.max(0, Math.min(1, y / h));
+            const s = 1 + (taperTop - 1) * t;
+            pos.setX(i, pos.getX(i) * s);
+            pos.setZ(i, pos.getZ(i) * s);
+          }
+          pos.needsUpdate = true;
+          geo.computeVertexNormals();
+        }
+        result = { primaryGeo: geo, accentGeo: null };
         break;
       }
       case 'cylinder': {
-        const rt = Number(params.radiusTop ?? 0.65);
-        const rb = Number(params.radiusBottom ?? 0.65);
-        const h = Number(params.height ?? 1.8);
-        const seg = Math.max(6, Math.min(32, Math.round(params.radialSegments ?? 18)));
-        const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+        const rt = Math.max(0, Number(params.radiusTop ?? 0.65));
+        const rb = Math.max(0.005, Number(params.radiusBottom ?? 0.65));
+        const h = Math.max(0.005, Number(params.height ?? 1.8));
+        const seg = Math.max(3, Math.min(96, Math.round(params.radialSegments ?? 32)));
+        const arcDeg = Math.max(5, Math.min(360, Number(params.arcDeg ?? 360)));
+        const thetaLength = (arcDeg * Math.PI) / 180;
+        const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, false, 0, thetaLength);
         g.translate(0, h / 2, 0);
         result = { primaryGeo: normalizeGeometry(g), accentGeo: null };
         break;
       }
       case 'sphere': {
-        const r = Number(params.radius ?? 0.85);
-        const det = Math.max(1, Math.min(4, Math.round(params.detail ?? 2)));
-        const g = new THREE.IcosahedronGeometry(r, det);
-        g.translate(0, r, 0);
+        const r = Math.max(0.005, Number(params.radius ?? 0.85));
+        const det = Math.max(0, Math.min(5, Math.round(params.detail ?? 3)));
+        const sy = Math.max(0.01, Number(params.squashY ?? 1.0));
+        const sz = Math.max(0.01, Number(params.squashZ ?? 1.0));
+        const segTable = [
+          [10, 8],
+          [16, 12],
+          [24, 18],
+          [36, 26],
+          [48, 36],
+          [64, 48]
+        ];
+        const [wSeg, hSeg] = segTable[det] || [36, 26];
+        const g = new THREE.SphereGeometry(r, wSeg, hSeg);
+        if (Math.abs(sy - 1) > 0.001 || Math.abs(sz - 1) > 0.001) {
+          g.scale(1, sy, sz);
+        }
+        g.translate(0, r * sy, 0);
+        // SphereGeometry is indexed with smooth radial normals; normalizeGeometry preserves them!
         result = { primaryGeo: normalizeGeometry(g), accentGeo: null };
         break;
       }
       case 'plane': {
-        const w = Number(params.width ?? 10);
-        const d = Number(params.depth ?? 10);
-        const t = Number(params.thickness ?? 0.16);
+        const w = Math.max(0.01, Number(params.width ?? 10));
+        const d = Math.max(0.01, Number(params.depth ?? 10));
+        const t = Math.max(0.002, Number(params.thickness ?? 0.16));
         result = {
           primaryGeo: createBeveledBox(w, t, d, bevelSize, bevelSegs, false),
           accentGeo: null

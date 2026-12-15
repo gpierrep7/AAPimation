@@ -1,5 +1,24 @@
 import { store, THEME_PRESETS } from '../store.js';
-import { exportToGLB } from '../export/glbExporter.js';
+import {
+  exportSceneObjects,
+  EXPORT_FORMATS,
+  getExportFormatInfo,
+  replaceFileExtension
+} from '../export/modelExporter.js';
+import {
+  saveBlobWithSettings,
+  pickTargetDirectory,
+  clearTargetDirectory,
+  isDirectoryPickerSupported
+} from '../export/fileIO.js';
+import {
+  KEYBINDING_CATEGORIES,
+  KEYBINDING_DEFS,
+  bindingFromKeyboardEvent,
+  formatKeybinding,
+  findKeybindingConflicts,
+  bindingSignature
+} from '../keybindings.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -10,6 +29,17 @@ function escapeHtml(str) {
 }
 
 export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl, onTriggerImport) {
+  let recordingActionId = null;
+  let activeCaptureHandler = null;
+
+  function stopKeyCapture() {
+    if (activeCaptureHandler) {
+      window.removeEventListener('keydown', activeCaptureHandler, true);
+      activeCaptureHandler = null;
+    }
+    recordingActionId = null;
+  }
+
   function getTargetModelWindow(state) {
     const active = state.getActiveWindow();
     if (active?.kind === 'model') return { id: active.id, title: active.title, objects: state.objects, selectedId: state.selectedId };
@@ -20,15 +50,16 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
   function renderTopBar(state) {
     const activeWin = state.getActiveWindow();
     const isModel = activeWin?.kind === 'model';
-    const paintObj = !isModel ? state.getObjectForPaintWindow(activeWin) : null;
+    const paintObj = activeWin?.kind === 'paint' ? state.getObjectForPaintWindow(activeWin) : null;
     const hasSel = isModel ? Boolean(state.selectedId) : Boolean(paintObj);
     const targetModelWin = getTargetModelWindow(state);
+    const exportFmt = getExportFormatInfo(state.fileSettings?.exportFormat);
 
     topbarEl.innerHTML = `
       <div class="brand-wrap">
         <div class="brand-badge">AAP</div>
         <div>
-          <h1 class="brand-title">AAPimation <span class="brand-sub">Mini-Blender für Anime-Umgebungen</span></h1>
+          <h1 class="brand-title">AAPimation <span class="brand-sub">Easy-to-use 3D software</span></h1>
         </div>
       </div>
 
@@ -48,16 +79,16 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
 
         <div class="topbar-divider"></div>
 
-        <button type="button" id="tb-settings" class="btn" title="Studio-Farbverlauf & Einstellungen">⚙ Einstellungen</button>
+        <button type="button" id="tb-settings" class="btn" title="Export-Format, Pfade &amp; Studio-Design">⚙ Einstellungen</button>
         <button type="button" id="tb-help" class="btn btn-icon-only" title="Tastenkürzel anzeigen">?</button>
 
         <div class="topbar-divider"></div>
 
-        <button type="button" id="tb-export-sel" class="btn btn-teal" ${!hasSel ? 'disabled' : ''} title="Ausgewähltes Objekt als Blender-.glb exportieren">
-          ⬇ Auswahl .glb
+        <button type="button" id="tb-export-sel" class="btn btn-teal" ${!hasSel ? 'disabled' : ''} title="Ausgewähltes Objekt exportieren (${escapeHtml(exportFmt.name)})">
+          ⬇ Auswahl ${escapeHtml(exportFmt.shortLabel)}
         </button>
-        <button type="button" id="tb-export-all" class="btn btn-primary" ${targetModelWin.objects.length === 0 ? 'disabled' : ''} title="Model-Szene als Blender-.glb exportieren">
-          ⬇ Blender Export (.glb)
+        <button type="button" id="tb-export-all" class="btn btn-primary" ${targetModelWin.objects.length === 0 ? 'disabled' : ''} title="Gesamte Szene exportieren (${escapeHtml(exportFmt.name)}) — Format unter Einstellungen änderbar">
+          ⬇ Szene Export (${escapeHtml(exportFmt.shortLabel)})
         </button>
       </div>
     `;
@@ -68,24 +99,31 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
     topbarEl.querySelector('#tb-del')?.addEventListener('click', () => store.getState().deleteSelected());
 
     topbarEl.querySelector('#tb-import-model')?.addEventListener('click', () => {
-      if (onTriggerImport) onTriggerImport('model');
+      const curKind = store.getState().getActiveWindow()?.kind;
+      if (onTriggerImport) onTriggerImport(curKind === 'animation' ? 'animation' : 'model');
     });
 
     topbarEl.querySelector('#tb-demo')?.addEventListener('click', () => store.getState().loadStarterScene());
     topbarEl.querySelector('#tb-new')?.addEventListener('click', () => store.getState().clearScene());
 
-    topbarEl.querySelector('#tb-save')?.addEventListener('click', () => {
-      const json = store.getState().exportProjectJSON();
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'AAPimation_Projekt.aap.json';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      store.getState().showToast('Projekt gespeichert (.aap.json)', 'success');
+    topbarEl.querySelector('#tb-save')?.addEventListener('click', async () => {
+      const s = store.getState();
+      try {
+        const json = s.exportProjectJSON();
+        const blob = new Blob([json], { type: 'application/json' });
+        const res = await saveBlobWithSettings(blob, {
+          kind: 'save',
+          fileSettings: s.fileSettings,
+          extension: '.aap.json',
+          mimeType: 'application/json',
+          description: 'AAPimation-Projekt (.aap.json)'
+        });
+        if (!res.cancelled) {
+          s.showToast(`Gespeichert: ${res.location}`, 'success');
+        }
+      } catch (err) {
+        s.showToast(`Speicherfehler: ${err.message}`, 'error');
+      }
     });
 
     topbarEl.querySelector('#tb-load')?.addEventListener('click', () => {
@@ -111,8 +149,11 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
       if (!obj) return;
       try {
         const safe = obj.name.replace(/[^\w\-äöüÄÖÜß]/g, '_') || 'Objekt';
-        const res = await exportToGLB([obj], `${safe}.glb`);
-        s.showToast(`Exportiert: ${res.filename} (${Math.round(res.bytes / 1024)} KB)`, 'success');
+        const res = await exportSceneObjects([obj], safe, s.fileSettings);
+        if (!res.cancelled) {
+          const texInfo = res.textureCount > 0 ? `, ${res.textureCount} Textur${res.textureCount === 1 ? '' : 'en'}` : '';
+          s.showToast(`Exportiert: ${res.location} (${Math.round(res.bytes / 1024)} KB${texInfo})`, 'success');
+        }
       } catch (err) {
         s.showToast(`Export-Fehler: ${err.message}`, 'error');
       }
@@ -122,8 +163,14 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
       const s = store.getState();
       const mw = getTargetModelWindow(s);
       try {
-        const res = await exportToGLB(mw.objects, 'AAPimation_Szene.glb');
-        s.showToast(`Blender .glb exportiert (${res.objectCount} Objekte, ${Math.round(res.bytes / 1024)} KB)`, 'success');
+        const res = await exportSceneObjects(mw.objects, null, s.fileSettings);
+        if (!res.cancelled) {
+          const texInfo = res.textureCount > 0 ? `, ${res.textureCount} Textur${res.textureCount === 1 ? '' : 'en'}` : '';
+          s.showToast(
+            `Szene exportiert: ${res.location} (${res.objectCount} Objekte, ${Math.round(res.bytes / 1024)} KB${texInfo})`,
+            'success'
+          );
+        }
       } catch (err) {
         s.showToast(`Export-Fehler: ${err.message}`, 'error');
       }
@@ -132,8 +179,16 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
 
   function renderModal(state) {
     if (!state.activeModal) {
+      stopKeyCapture();
       modalBackdropEl.classList.add('hidden');
       return;
+    }
+    if (state.activeModal.startsWith('anim-')) {
+      stopKeyCapture();
+      return;
+    }
+    if (state.activeModal !== 'keybindings') {
+      stopKeyCapture();
     }
 
     modalBackdropEl.classList.remove('hidden');
@@ -207,13 +262,165 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
       });
     } else if (state.activeModal === 'settings') {
       const t = state.theme;
+      const fs = state.fileSettings || {};
+      const canPickDir = isDirectoryPickerSupported();
+
       modalDialogEl.innerHTML = `
         <div class="modal-header">
-          <h2 class="modal-title">Studio-Design &amp; Farben</h2>
+          <h2 class="modal-title">Einstellungen — Pfade, Steuerung &amp; Design</h2>
           <button type="button" id="modal-close" class="btn btn-icon-only">✕</button>
         </div>
 
-        <div class="section-label"><span>Schnell-Presets</span></div>
+        <div class="kb-settings-bar">
+          <div class="kb-settings-bar-text">
+            <strong>⌨ Tastenkombinationen (Keybindings)</strong>
+            <span class="kb-settings-bar-sub">Alle Shortcuts für Model, Zeichnen &amp; Animation frei belegen</span>
+          </div>
+          <button type="button" id="open-keybindings-btn" class="btn btn-primary">⌨ Keybindings</button>
+        </div>
+
+        <div class="inspector-section">
+          <div class="inspector-section-title">
+            <span>Speicher-, Export- &amp; Foto-Pfade</span>
+            <button type="button" id="fs-reset" class="banner-btn">Zurücksetzen</button>
+          </div>
+
+          <div class="path-group">
+            <div class="path-group-title">💾 Projekt speichern (.aap.json)</div>
+            <div class="control-row">
+              <span class="control-label">Speicherpfad</span>
+              <div class="path-input-row">
+                <input type="text" id="fs-save-path" class="text-input" style="flex:1;" placeholder="z. B. Projekte/Anime" value="${escapeHtml(fs.savePath || '')}" />
+                ${
+                  canPickDir
+                    ? `<button type="button" id="fs-pick-save-dir" class="btn btn-compact" title="Lokalen Zielordner direkt auswählen">📁 Ordner</button>`
+                    : ''
+                }
+              </div>
+            </div>
+            ${
+              fs.saveDirName
+                ? `
+              <div class="dir-linked-row">
+                <span>✓ Verknüpfter Ordner: <strong>${escapeHtml(fs.saveDirName)}</strong></span>
+                <button type="button" id="fs-clear-save-dir" class="banner-btn">Trennen</button>
+              </div>
+            `
+                : ''
+            }
+            <div class="control-row">
+              <span class="control-label">Dateiname</span>
+              <input type="text" id="fs-save-name" class="text-input" style="flex:1;" value="${escapeHtml(fs.saveFileName || 'AAPimation_Projekt.aap.json')}" />
+            </div>
+            <div class="control-row">
+              <label class="switch-label">
+                <input type="checkbox" id="fs-ask-save" ${fs.askOnSave ? 'checked' : ''} />
+                <span>Beim Speichern immer Speicherort abfragen (Speichern unter)</span>
+              </label>
+            </div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:9px 0;" />
+
+          <div class="path-group">
+            ${(() => {
+              const curFmt = getExportFormatInfo(fs.exportFormat);
+              const fmtHints = {
+                glb: 'GLB bettet alle gemalten & importierten Texturen direkt in einer kompakten Datei ein (ideal für Blender, Unity, Godot & Web).',
+                gltf: 'GLTF speichert das 3D-Modell als lesbares JSON inkl. eingebetteter Texturen.',
+                obj: 'OBJ wird als .zip-Paket mit .obj, .mtl und allen Texturen im Ordner textures/*.png geliefert — direkt bereit für weitere Verwendung.',
+                stl: 'Binäres STL für 3D-Druck & CAD (reine Geometrie ohne Texturen/Farben).',
+                ply: 'PLY speichert das Mesh mit direkt auf die Vertices eingebrannten Textur- & Materialfarben.'
+              };
+              return `
+                <div class="path-group-title">⬇ 3D-Export (${escapeHtml(curFmt.name)})</div>
+                <div class="control-row">
+                  <span class="control-label">Export-Format</span>
+                  <select id="fs-export-format" class="select-input" style="flex:1;">
+                    ${EXPORT_FORMATS.map(
+                      (f) => `<option value="${f.id}" ${f.id === curFmt.id ? 'selected' : ''}>${escapeHtml(f.label)}</option>`
+                    ).join('')}
+                  </select>
+                </div>
+                <p id="fs-export-fmt-hint" class="tool-options-hint" style="margin:0 0 4px;">${fmtHints[curFmt.id] || ''}</p>
+              `;
+            })()}
+            <div class="control-row">
+              <span class="control-label">Export-Pfad</span>
+              <div class="path-input-row">
+                <input type="text" id="fs-export-path" class="text-input" style="flex:1;" placeholder="z. B. Exporte/3D" value="${escapeHtml(fs.exportPath || '')}" />
+                ${
+                  canPickDir
+                    ? `<button type="button" id="fs-pick-export-dir" class="btn btn-compact" title="Lokalen Export-Ordner direkt auswählen">📁 Ordner</button>`
+                    : ''
+                }
+              </div>
+            </div>
+            ${
+              fs.exportDirName
+                ? `
+              <div class="dir-linked-row">
+                <span>✓ Verknüpfter Ordner: <strong>${escapeHtml(fs.exportDirName)}</strong></span>
+                <button type="button" id="fs-clear-export-dir" class="banner-btn">Trennen</button>
+              </div>
+            `
+                : ''
+            }
+            <div class="control-row">
+              <span class="control-label">Export-Dateiname</span>
+              <input type="text" id="fs-export-name" class="text-input" style="flex:1;" value="${escapeHtml(fs.exportFileName || 'AAPimation_Szene.glb')}" />
+            </div>
+            <div class="control-row">
+              <label class="switch-label">
+                <input type="checkbox" id="fs-ask-export" ${fs.askOnExport ? 'checked' : ''} />
+                <span>Beim Exportieren immer Zielort abfragen (Speichern unter)</span>
+              </label>
+            </div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:9px 0;" />
+
+          <div class="path-group">
+            <div class="path-group-title">📸 Foto-Kamera speichern (.png / .jpg)</div>
+            <div class="control-row">
+              <span class="control-label">Foto-Pfad</span>
+              <div class="path-input-row">
+                <input type="text" id="fs-photo-path" class="text-input" style="flex:1;" placeholder="z. B. Fotos/Renderings" value="${escapeHtml(fs.photoPath || '')}" />
+                ${
+                  canPickDir
+                    ? `<button type="button" id="fs-pick-photo-dir" class="btn btn-compact" title="Lokalen Foto-Ordner direkt auswählen">📁 Ordner</button>`
+                    : ''
+                }
+              </div>
+            </div>
+            ${
+              fs.photoDirName
+                ? `
+              <div class="dir-linked-row">
+                <span>✓ Verknüpfter Ordner: <strong>${escapeHtml(fs.photoDirName)}</strong></span>
+                <button type="button" id="fs-clear-photo-dir" class="banner-btn">Trennen</button>
+              </div>
+            `
+                : ''
+            }
+            <div class="control-row">
+              <span class="control-label">Foto-Dateiname</span>
+              <input type="text" id="fs-photo-name" class="text-input" style="flex:1;" value="${escapeHtml(fs.photoFileName || 'AAPimation_Foto')}" />
+            </div>
+            <div class="control-row">
+              <label class="switch-label">
+                <input type="checkbox" id="fs-ask-photo" ${fs.askOnPhoto ? 'checked' : ''} />
+                <span>Beim Foto-Speichern immer Zielort abfragen (Speichern unter)</span>
+              </label>
+            </div>
+          </div>
+
+          <p class="tool-options-hint" style="margin:6px 0 0;">
+            Hinweis: Mit „📁 Ordner“ wird direkt in deinen gewählten lokalen Ordner geschrieben (wenn vom Browser erlaubt). Andernfalls wird der Pfad/Dateiname automatisch für den Download übernommen.
+          </p>
+        </div>
+
+        <div class="section-label"><span>Studio-Farbverlauf Schnell-Presets</span></div>
         <div class="preset-grid">
           ${THEME_PRESETS.map(
             (p) => `
@@ -257,15 +464,114 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
         </div>
 
         <div style="display:flex;justify-content:space-between;margin-top:12px;">
-          <button type="button" id="th-reset" class="btn">Standard wiederherstellen</button>
+          <button type="button" id="th-reset" class="btn">Farben zurücksetzen</button>
           <button type="button" id="th-done" class="btn btn-primary">Fertig</button>
         </div>
       `;
 
       modalDialogEl.querySelector('#modal-close')?.addEventListener('click', () => store.getState().setActiveModal(null));
       modalDialogEl.querySelector('#th-done')?.addEventListener('click', () => store.getState().setActiveModal(null));
+      modalDialogEl.querySelector('#open-keybindings-btn')?.addEventListener('click', () => {
+        store.getState().setActiveModal('keybindings');
+      });
       modalDialogEl.querySelector('#th-reset')?.addEventListener('click', () => {
         store.getState().resetTheme();
+        renderModal(store.getState());
+      });
+
+      // File path settings bindings
+      modalDialogEl.querySelector('#fs-save-path')?.addEventListener('input', (e) => {
+        store.getState().setFileSettings({ savePath: e.target.value });
+      });
+      modalDialogEl.querySelector('#fs-save-name')?.addEventListener('input', (e) => {
+        store.getState().setFileSettings({ saveFileName: e.target.value });
+      });
+      modalDialogEl.querySelector('#fs-ask-save')?.addEventListener('change', (e) => {
+        store.getState().setFileSettings({ askOnSave: e.target.checked });
+      });
+      modalDialogEl.querySelector('#fs-export-format')?.addEventListener('change', (e) => {
+        const nextFmt = getExportFormatInfo(e.target.value);
+        const curName = store.getState().fileSettings?.exportFileName || 'AAPimation_Szene.glb';
+        const nextName = replaceFileExtension(curName, nextFmt.extension);
+        store.getState().setFileSettings({ exportFormat: nextFmt.id, exportFileName: nextName });
+        renderModal(store.getState());
+      });
+      modalDialogEl.querySelector('#fs-export-path')?.addEventListener('input', (e) => {
+        store.getState().setFileSettings({ exportPath: e.target.value });
+      });
+      modalDialogEl.querySelector('#fs-export-name')?.addEventListener('input', (e) => {
+        store.getState().setFileSettings({ exportFileName: e.target.value });
+      });
+      modalDialogEl.querySelector('#fs-ask-export')?.addEventListener('change', (e) => {
+        store.getState().setFileSettings({ askOnExport: e.target.checked });
+      });
+
+      modalDialogEl.querySelector('#fs-photo-path')?.addEventListener('input', (e) => {
+        store.getState().setFileSettings({ photoPath: e.target.value });
+      });
+      modalDialogEl.querySelector('#fs-photo-name')?.addEventListener('input', (e) => {
+        store.getState().setFileSettings({ photoFileName: e.target.value });
+      });
+      modalDialogEl.querySelector('#fs-ask-photo')?.addEventListener('change', (e) => {
+        store.getState().setFileSettings({ askOnPhoto: e.target.checked });
+      });
+
+      modalDialogEl.querySelector('#fs-pick-save-dir')?.addEventListener('click', async () => {
+        const res = await pickTargetDirectory('save');
+        if (res.ok) {
+          store.getState().setFileSettings({ saveDirName: res.name, savePath: res.name });
+          store.getState().showToast(`Speicher-Ordner gewählt: ${res.name}`, 'success');
+          renderModal(store.getState());
+        } else if (res.unsupported) {
+          store.getState().showToast('Direkte Ordnerauswahl ist in dieser Ansicht eingeschränkt — nutze das Pfad-Feld oder „Speichern unter“.', 'muted');
+        }
+      });
+
+      modalDialogEl.querySelector('#fs-clear-save-dir')?.addEventListener('click', async () => {
+        await clearTargetDirectory('save');
+        store.getState().setFileSettings({ saveDirName: '' });
+        renderModal(store.getState());
+      });
+
+      modalDialogEl.querySelector('#fs-pick-export-dir')?.addEventListener('click', async () => {
+        const res = await pickTargetDirectory('export');
+        if (res.ok) {
+          store.getState().setFileSettings({ exportDirName: res.name, exportPath: res.name });
+          store.getState().showToast(`Export-Ordner gewählt: ${res.name}`, 'success');
+          renderModal(store.getState());
+        } else if (res.unsupported) {
+          store.getState().showToast('Direkte Ordnerauswahl ist in dieser Ansicht eingeschränkt — nutze das Pfad-Feld oder „Speichern unter“.', 'muted');
+        }
+      });
+
+      modalDialogEl.querySelector('#fs-clear-export-dir')?.addEventListener('click', async () => {
+        await clearTargetDirectory('export');
+        store.getState().setFileSettings({ exportDirName: '' });
+        renderModal(store.getState());
+      });
+
+      modalDialogEl.querySelector('#fs-pick-photo-dir')?.addEventListener('click', async () => {
+        const res = await pickTargetDirectory('photo');
+        if (res.ok) {
+          store.getState().setFileSettings({ photoDirName: res.name, photoPath: res.name });
+          store.getState().showToast(`Foto-Ordner gewählt: ${res.name}`, 'success');
+          renderModal(store.getState());
+        } else if (res.unsupported) {
+          store.getState().showToast('Direkte Ordnerauswahl ist in dieser Ansicht eingeschränkt — nutze das Pfad-Feld oder „Speichern unter“.', 'muted');
+        }
+      });
+
+      modalDialogEl.querySelector('#fs-clear-photo-dir')?.addEventListener('click', async () => {
+        await clearTargetDirectory('photo');
+        store.getState().setFileSettings({ photoDirName: '' });
+        renderModal(store.getState());
+      });
+
+      modalDialogEl.querySelector('#fs-reset')?.addEventListener('click', async () => {
+        await clearTargetDirectory('save');
+        await clearTargetDirectory('export');
+        await clearTargetDirectory('photo');
+        store.getState().resetFileSettings();
         renderModal(store.getState());
       });
 
@@ -294,24 +600,155 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
         angEl.parentElement.querySelector('.val-pill').textContent = `${v}°`;
         store.getState().setTheme({ gradAngle: v });
       });
-    } else if (state.activeModal === 'shortcuts') {
+    } else if (state.activeModal === 'keybindings') {
+      const kb = state.keybindings || {};
+      const conflicts = findKeybindingConflicts(kb);
+
       modalDialogEl.innerHTML = `
         <div class="modal-header">
-          <h2 class="modal-title">Blender-Steuerung &amp; Zeichenmodus</h2>
+          <h2 class="modal-title">⌨ Tastenkombinationen (Keybindings)</h2>
+          <button type="button" id="modal-close" class="btn btn-icon-only">✕</button>
+        </div>
+        <p style="margin:0 0 10px;font-size:12px;color:var(--text-muted);">
+          Klicke auf eine Taste und drücke deine gewünschte neue Taste oder Kombination (z. B. Strg+Shift+S). Mit <strong>Esc</strong> brichst du die Aufnahme ab.
+        </p>
+
+        ${KEYBINDING_CATEGORIES.map((cat) => {
+          const items = KEYBINDING_DEFS.filter((d) => d.category === cat.id);
+          return `
+            <div class="kb-category">
+              <div class="kb-cat-title">${escapeHtml(cat.label)}</div>
+              <div class="kb-list">
+                ${items
+                  .map((def) => {
+                    const cur = kb[def.id] || def.defaultBinding;
+                    const isRec = recordingActionId === def.id;
+                    const isConflict = conflicts.has(def.id);
+                    const isModified = bindingSignature(cur) !== bindingSignature(def.defaultBinding);
+                    return `
+                      <div class="kb-row">
+                        <span class="kb-label">${escapeHtml(def.label)}</span>
+                        <div class="kb-actions">
+                          ${isConflict ? `<span class="kb-conflict-tag" title="Doppelte Belegung in diesem Modus">Konflikt</span>` : ''}
+                          <button
+                            type="button"
+                            class="kb-key-btn ${isRec ? 'recording' : ''} ${isConflict && !isRec ? 'conflict' : ''}"
+                            data-kb-record="${def.id}"
+                            title="Klicken zum Neu-Belegen"
+                          >
+                            ${isRec ? 'Taste drücken…' : escapeHtml(formatKeybinding(cur))}
+                          </button>
+                          <button
+                            type="button"
+                            class="kb-reset-one"
+                            data-kb-reset="${def.id}"
+                            ${!isModified ? 'disabled' : ''}
+                            title="Auf Standard zurücksetzen (${escapeHtml(formatKeybinding(def.defaultBinding))})"
+                          >↺</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;">
+          <button type="button" id="kb-back-settings" class="btn">← Einstellungen</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="kb-reset-all" class="btn">Alle zurücksetzen</button>
+            <button type="button" id="kb-done" class="btn btn-primary">Fertig</button>
+          </div>
+        </div>
+      `;
+
+      modalDialogEl.querySelector('#modal-close')?.addEventListener('click', () => {
+        stopKeyCapture();
+        store.getState().setActiveModal(null);
+      });
+      modalDialogEl.querySelector('#kb-done')?.addEventListener('click', () => {
+        stopKeyCapture();
+        store.getState().setActiveModal(null);
+      });
+      modalDialogEl.querySelector('#kb-back-settings')?.addEventListener('click', () => {
+        stopKeyCapture();
+        store.getState().setActiveModal('settings');
+      });
+      modalDialogEl.querySelector('#kb-reset-all')?.addEventListener('click', () => {
+        stopKeyCapture();
+        store.getState().resetAllKeybindings();
+        store.getState().showToast('Alle Tastenkombinationen auf Standard zurückgesetzt', 'success');
+        renderModal(store.getState());
+      });
+
+      modalDialogEl.querySelectorAll('[data-kb-reset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          stopKeyCapture();
+          store.getState().resetKeybinding(btn.dataset.kbReset);
+          renderModal(store.getState());
+        });
+      });
+
+      modalDialogEl.querySelectorAll('[data-kb-record]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const actionId = btn.dataset.kbRecord;
+          if (recordingActionId === actionId) {
+            stopKeyCapture();
+            renderModal(store.getState());
+            return;
+          }
+          stopKeyCapture();
+          recordingActionId = actionId;
+          renderModal(store.getState());
+
+          activeCaptureHandler = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (ev.key === 'Escape' && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
+              stopKeyCapture();
+              renderModal(store.getState());
+              return;
+            }
+            const nextBinding = bindingFromKeyboardEvent(ev);
+            if (!nextBinding) return; // ignore modifier-only keypress
+            const targetId = recordingActionId;
+            stopKeyCapture();
+            store.getState().setKeybinding(targetId, nextBinding);
+            renderModal(store.getState());
+          };
+          window.addEventListener('keydown', activeCaptureHandler, true);
+        });
+      });
+    } else if (state.activeModal === 'shortcuts') {
+      const kb = state.keybindings || {};
+      const fmt = (id) => escapeHtml(formatKeybinding(kb[id]));
+
+      modalDialogEl.innerHTML = `
+        <div class="modal-header">
+          <h2 class="modal-title">Steuerung &amp; Tastenkürzel</h2>
           <button type="button" id="modal-close" class="btn btn-icon-only">✕</button>
         </div>
         <table class="shortcut-table">
           <tr><td>Model: Mittlere MT</td><td>Kamera drehen (Orbit) · Shift+MMT: Verschieben</td></tr>
           <tr><td>Zeichenmodus: MMT</td><td>Kamera vertikal &amp; horizontal verschieben (Pan)</td></tr>
           <tr><td>Zeichenmodus: RMT</td><td>Um das Objekt drehen · LMT: Direkt bemalen</td></tr>
-          <tr><td>G / R / S</td><td>Bewegen / Drehen / Skalieren (+ X/Y/Z Achse)</td></tr>
-          <tr><td>Shift + D</td><td>Objekt duplizieren</td></tr>
-          <tr><td>X oder Entf</td><td>Objekt löschen</td></tr>
-          <tr><td>Strg + Z / Strg + Y</td><td>Rückgängig / Wiederherstellen (Model &amp; Zeichnen)</td></tr>
+          <tr><td>${fmt('model.translate')} / ${fmt('model.rotate')} / ${fmt('model.scale')}</td><td>Model: Bewegen / Drehen / Skalieren (+ X/Y/Z Achse)</td></tr>
+          <tr><td>${fmt('model.cut')} / ${fmt('model.fuse')}</td><td>Model: Schneiden / Objekte fusionieren</td></tr>
+          <tr><td>${fmt('model.duplicate')} / ${fmt('model.delete')}</td><td>Model: Objekt duplizieren / löschen</td></tr>
+          <tr><td>${fmt('model.undo')} / ${fmt('model.redo')}</td><td>Rückgängig / Wiederherstellen</td></tr>
+          <tr><td>${fmt('anim.playPause')} / ${fmt('anim.prevFrame')} ${fmt('anim.nextFrame')}</td><td>Animation: Abspielen / Pause · Frame schrittweise</td></tr>
+          <tr><td>${fmt('anim.keyframe')} / ${fmt('anim.togglePose')}</td><td>Animation: Keyframe setzen / Objekt- &amp; Knochen-Modus</td></tr>
+          <tr><td>${fmt('anim.takePhoto')}</td><td>Animation: Foto durch aktive Foto-Kamera aufnehmen</td></tr>
           <tr><td>3D-Import</td><td>Unterstützt .vrm, .glb, .gltf, .obj, .fbx, .stl</td></tr>
         </table>
+        <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+          <button type="button" id="sc-open-kb" class="btn btn-primary">⌨ Keybindings anpassen</button>
+        </div>
       `;
       modalDialogEl.querySelector('#modal-close')?.addEventListener('click', () => store.getState().setActiveModal(null));
+      modalDialogEl.querySelector('#sc-open-kb')?.addEventListener('click', () => store.getState().setActiveModal('keybindings'));
     }
   }
 
@@ -327,7 +764,10 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
   });
 
   modalBackdropEl.addEventListener('click', (e) => {
-    if (e.target === modalBackdropEl) store.getState().setActiveModal(null);
+    if (e.target === modalBackdropEl) {
+      stopKeyCapture();
+      store.getState().setActiveModal(null);
+    }
   });
 
   let prevBarSig = '';
@@ -336,13 +776,17 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
   function sync(state) {
     const activeWin = state.getActiveWindow();
     const targetMw = getTargetModelWindow(state);
-    const barSig = `${state.activeWindowId}|${activeWin?.kind}|${state.selectedId}|${state.objects.length}|${state.past.length}|${state.future.length}|${targetMw.objects.length}`;
+    const barSig = `${state.activeWindowId}|${activeWin?.kind}|${state.selectedId}|${state.objects.length}|${state.past.length}|${state.future.length}|${targetMw.objects.length}|${state.fileSettings?.exportFormat || 'glb'}`;
     if (barSig !== prevBarSig) {
       prevBarSig = barSig;
       renderTopBar(state);
     }
 
-    const modalSig = `${state.activeModal}|${state.activeWindowId}`;
+    const kbSig =
+      state.activeModal === 'keybindings' || state.activeModal === 'shortcuts'
+        ? JSON.stringify(state.keybindings || {})
+        : '';
+    const modalSig = `${state.activeModal}|${state.activeWindowId}|${kbSig}`;
     if (modalSig !== prevModalSig) {
       prevModalSig = modalSig;
       renderModal(state);

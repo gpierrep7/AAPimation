@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AAPimation — Mini-Blender für Anime-Umgebungen</title>
+  <title>AAPimation — Easy-to-use 3D software</title>
   <link rel="stylesheet" href="css/style.css" />
   <script type="importmap">
     {
@@ -30,10 +30,17 @@
       <main id="viewport-card" class="viewport-card">
         <div id="viewport-container" class="viewport-container"></div>
         <div id="paint-viewport-container" class="viewport-container hidden"></div>
+        <svg id="cut-line-overlay" class="cut-line-overlay hidden" aria-hidden="true">
+          <line id="cut-line-shadow" class="cut-line-shadow" x1="0" y1="0" x2="0" y2="0"></line>
+          <line id="cut-line-stroke" class="cut-line-stroke" x1="0" y1="0" x2="0" y2="0"></line>
+          <circle id="cut-pt-start" class="cut-line-dot" cx="0" cy="0" r="4.5"></circle>
+          <circle id="cut-pt-end" class="cut-line-dot" cx="0" cy="0" r="4.5"></circle>
+        </svg>
 
         <!-- Model HUD -->
         <div id="model-hud-top" class="viewport-hud-top">
           <div id="modal-op-banner" class="modal-op-banner hidden"></div>
+          <div id="tool-mode-banner" class="tool-mode-banner hidden"></div>
           <div class="camera-view-pills" id="camera-view-pills">
             <button type="button" class="hud-pill" data-view="persp" title="Perspektive zurücksetzen">Persp</button>
             <button type="button" class="hud-pill" data-view="front" title="Vorderansicht">Front</button>
@@ -50,6 +57,8 @@
             <span><kbd>G</kbd> Bewegen</span>
             <span><kbd>R</kbd> Drehen</span>
             <span><kbd>S</kbd> Skalieren</span>
+            <span><kbd>C</kbd> Schneiden</span>
+            <span><kbd>M</kbd> Fusionieren</span>
             <span><kbd>Shift+D</kbd> Duplizieren</span>
             <span><kbd>X</kbd> Löschen</span>
           </div>
@@ -58,6 +67,7 @@
 
         <!-- Paint Mode HUD -->
         <div id="paint-hud-top" class="viewport-hud-top hidden">
+          <div id="paint-tool-banner" class="tool-mode-banner hidden"></div>
           <div class="camera-view-pills" id="paint-camera-pills">
             <button type="button" class="hud-pill" data-pview="front">Vorne</button>
             <button type="button" class="hud-pill" data-pview="back">Hinten</button>
@@ -78,6 +88,36 @@
             <span><kbd>Strg+Z</kbd> Pinsel-Undo</span>
           </div>
         </div>
+
+        <!-- Animation Studio Workspace (Lazy-mounted, 0% idle overhead when inactive) -->
+        <div id="anim-workspace-stage" class="anim-workspace-stage hidden">
+          <div class="anim-stage-top">
+            <div id="anim-viewport-container" class="viewport-container"></div>
+            <div id="anim-fx-vignette" class="anim-vignette-overlay" aria-hidden="true"></div>
+            <div id="anim-cinema-frame" class="anim-cinema-frame hidden" aria-hidden="true">
+              <span id="anim-cinema-label" class="anim-cinema-label">🎥 Kamera</span>
+            </div>
+            <div id="anim-photo-viewfinder" class="anim-photo-viewfinder hidden">
+              <div class="vf-mask vf-mask-top"></div>
+              <div class="vf-mask vf-mask-bottom"></div>
+              <div class="vf-mask vf-mask-left"></div>
+              <div class="vf-mask vf-mask-right"></div>
+              <div class="vf-frame-box">
+                <span class="vf-corner vf-tl"></span>
+                <span class="vf-corner vf-tr"></span>
+                <span class="vf-corner vf-bl"></span>
+                <span class="vf-corner vf-br"></span>
+                <div class="vf-bottom-bar">
+                  <span id="anim-vf-badge" class="vf-badge">📷 16:9 · 1920×1080 · PNG</span>
+                  <button type="button" id="anim-vf-shutter" class="vf-shutter-btn" title="Foto durch diese Linse aufnehmen">📸 Foto aufnehmen</button>
+                </div>
+              </div>
+              <div id="anim-vf-flash" class="vf-flash"></div>
+            </div>
+            <div id="anim-hud-top" class="anim-hud-top"></div>
+          </div>
+          <div id="anim-timeline-dock" class="anim-timeline-dock"></div>
+        </div>
       </main>
 
       <!-- Right: Outliner / Paint Target (Top) + Context Inspector / Textures (Bottom) -->
@@ -88,7 +128,7 @@
     </div>
   </div>
 
-  <!-- Modal Backdrop (Settings, Shortcuts, New Paint Window) -->
+  <!-- Modal Backdrop (Settings, Shortcuts, New Paint Window, Animation Modals) -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <div id="modal-dialog" class="studio-panel modal-dialog"></div>
   </div>
@@ -96,6 +136,10 @@
   <!-- Hidden file inputs -->
   <input id="project-file-input" type="file" accept=".json,.aap.json" class="hidden" />
   <input id="model-file-input" type="file" accept=".vrm,.glb,.gltf,.obj,.fbx,.stl" class="hidden" />
+  <input id="sticker-file-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+  <input id="texture-file-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+  <input id="anim-rig-file-input" type="file" accept=".vrm,.glb,.gltf,.fbx,.obj,.stl" class="hidden" />
+  <input id="anim-skybox-file-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
 
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>

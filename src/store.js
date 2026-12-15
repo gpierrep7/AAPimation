@@ -1,8 +1,43 @@
 import { TEMPLATE_MAP } from './geometry/catalog.js';
+import { sliceSceneObject, fuseSceneObjects } from './geometry/meshOps.js';
+import { serializeAssetsForObjects, deserializeAssets } from './import/assetRegistry.js';
+import {
+  nextAnimId,
+  createAnimationWindow,
+  createSubScene,
+  createAnimCamera,
+  createAnimLight,
+  buildPoseMapFromPreset
+} from './anim/animState.js';
+
+import {
+  loadSavedKeybindings,
+  saveKeybindings,
+  getDefaultKeybindings,
+  KEYBINDING_DEFS
+} from './keybindings.js';
 
 const THEME_STORAGE_KEY = 'aapimation_theme_v1';
 const CUSTOM_TEXTURES_KEY = 'aapimation_custom_textures_v1';
+const CUSTOM_STICKERS_KEY = 'aapimation_custom_stickers_v1';
+const FILE_SETTINGS_KEY = 'aapimation_file_settings_v1';
 const MAX_HISTORY = 60;
+
+export const DEFAULT_FILE_SETTINGS = {
+  savePath: '',
+  saveFileName: 'AAPimation_Projekt.aap.json',
+  saveDirName: '',
+  askOnSave: false,
+  exportPath: '',
+  exportFileName: 'AAPimation_Szene.glb',
+  exportDirName: '',
+  exportFormat: 'glb',
+  askOnExport: false,
+  photoPath: '',
+  photoFileName: 'AAPimation_Foto.png',
+  photoDirName: '',
+  askOnPhoto: false
+};
 
 export const DEFAULT_THEME = {
   gradStart: '#4a0d16',
@@ -94,6 +129,43 @@ function saveCustomTextures(list) {
   }
 }
 
+function loadCustomStickers() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_STICKERS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomStickers(list) {
+  try {
+    localStorage.setItem(CUSTOM_STICKERS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function loadFileSettings() {
+  try {
+    const raw = localStorage.getItem(FILE_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_FILE_SETTINGS };
+    return { ...DEFAULT_FILE_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_FILE_SETTINGS };
+  }
+}
+
+function saveFileSettings(settings) {
+  try {
+    localStorage.setItem(FILE_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 let idCounter = 1;
 export function nextObjectId() {
   idCounter += 1;
@@ -158,8 +230,12 @@ export function createObjectFromTemplate(type, overrides = {}, existingObjects =
     material: {
       color: overrides.material?.color || def.defaultColor,
       accentColor: overrides.material?.accentColor || def.defaultAccent,
+      celEnabled: overrides.material?.celEnabled ?? true,
       celSteps: overrides.material?.celSteps ?? 3,
-      shadowStrength: overrides.material?.shadowStrength ?? 0.55
+      celSmoothness: overrides.material?.celSmoothness ?? 0,
+      celContrast: overrides.material?.celContrast ?? 0.9,
+      shadowStrength: overrides.material?.shadowStrength ?? 0.55,
+      roughness: overrides.material?.roughness ?? 0.82
     },
     outline: {
       enabled: overrides.outline?.enabled ?? true,
@@ -313,7 +389,10 @@ export const store = createStore((set, get) => ({
   future: [],
 
   // Tools & Transform State
-  transformMode: 'translate',
+  transformMode: 'translate', // select | translate | rotate | scale | cut | fuse
+  cutCapEnabled: true,
+  fuseSelectedIds: [],
+  fuseColorMode: 'preserve', // preserve | first
   snapEnabled: false,
   snapMove: 0.5,
   snapRotateDeg: 15,
@@ -329,15 +408,36 @@ export const store = createStore((set, get) => ({
   showAxes: true,
 
   // Paint Mode State
-  paintTool: 'brush', // brush | ink | airbrush | eraser | fill | eyedropper | line | stamp
+  paintTool: 'brush', // brush | ink | airbrush | eraser | fill | eyedropper | line | stamp | text | sticker
   paintColor: '#e85d75',
   paintSize: 22,
   paintOpacity: 1.0,
   paintHardness: 0.85,
   paintSymmetryX: false,
   paintStampShape: 'star', // circle | square | star | window | stripes
-  paintNavMode: 'paint', // paint | orbit
+  paintNavMode: 'paint', // paint | orbit | select
+  paintSelectSubMode: 'lasso', // lasso | polygon
+  paintHasMask: false,
+  paintPolyPointCount: 0,
+  paintFillTolerance: 28,
+  paintLineMode: 'line', // line | curve | dashed | arrow | polyline | rect | circle
+  paintCurvePhase: 0, // 0 = idle, 2 = bending control point
+  paintPolylineCount: 0,
+  paintText: 'AAP',
+  paintTextFont: 'sans', // sans | serif | anime | mono
+  paintTextBold: true,
+  paintTextItalic: false,
+  paintTextStroke: true,
+  paintTextStrokeColor: '#0b0c10',
+  paintTextStrokeWidth: 4,
+  paintTextAngle: 0,
+  paintStickerId: 'window',
+  paintStickerScale: 160,
+  paintStickerAspect: 1.0,
+  paintStickerRotation: 0,
+  paintHasActiveSticker: false,
   customTextures: loadCustomTextures(),
+  customStickers: loadCustomStickers(),
 
   // Stats
   fps: 60,
@@ -348,8 +448,20 @@ export const store = createStore((set, get) => ({
   activeModal: null, // null | 'settings' | 'shortcuts' | 'new-paint-window'
   toast: null,
 
-  // Theme (persisted)
+  // Theme, File Settings & Keybindings (persisted)
   theme: loadSavedTheme(),
+  fileSettings: loadFileSettings(),
+  keybindings: loadSavedKeybindings(),
+  assetRevision: 0,
+  animPlaying: false,
+
+  bumpAssetRevision() {
+    set((s) => ({ assetRevision: (s.assetRevision || 0) + 1 }));
+  },
+
+  setAnimPlaying(playing) {
+    set({ animPlaying: Boolean(playing) });
+  },
 
   // --- Helpers ---
   showToast(message, kind = 'info') {
@@ -393,7 +505,9 @@ export const store = createStore((set, get) => ({
     const patch = {
       windows: syncedWindows,
       activeWindowId: winId,
-      modalOp: null
+      modalOp: null,
+      fuseSelectedIds: [],
+      animPlaying: false
     };
 
     if (updatedTarget.kind === 'model') {
@@ -525,10 +639,11 @@ export const store = createStore((set, get) => ({
           assetId: assetInfo.assetId,
           fileName: assetInfo.fileName,
           format: assetInfo.format,
-          useOriginalMaterials: true
+          useOriginalMaterials: true,
+          smoothShading: false
         },
         material: { color: '#ffffff', accentColor: '#64748b', celSteps: 3, shadowStrength: 0.5 },
-        outline: { enabled: true, thickness: 0.02, color: '#0b0c10' }
+        outline: { enabled: true, thickness: 0.008, color: '#0b0c10' }
       },
       []
     );
@@ -630,7 +745,8 @@ export const store = createStore((set, get) => ({
     const patch = {
       windows: nextWindows,
       activeWindowId: nextActiveId,
-      modalOp: null
+      modalOp: null,
+      animPlaying: false
     };
 
     if (nextActive && nextActive.kind === 'model') {
@@ -646,6 +762,452 @@ export const store = createStore((set, get) => ({
     }
 
     set(patch);
+  },
+
+  // --- Animation Window & Sub-Scene Actions ---
+  addAnimationWindow(customTitle) {
+    const s = get();
+    const syncedWindows = syncActiveModelWindowInArray(s);
+    const animCount = syncedWindows.filter((w) => w.kind === 'animation').length;
+    const title = customTitle || (animCount === 0 ? 'Animation' : `Animation ${animCount + 1}`);
+    const animWin = createAnimationWindow(title);
+
+    const curIdx = syncedWindows.findIndex((w) => w.id === s.activeWindowId);
+    const insertAt = curIdx >= 0 ? curIdx + 1 : syncedWindows.length;
+    const nextWindows = [...syncedWindows];
+    nextWindows.splice(insertAt, 0, animWin);
+
+    set({
+      windows: nextWindows,
+      activeWindowId: animWin.id,
+      activeModal: null,
+      modalOp: null,
+      animPlaying: false
+    });
+    get().showToast(`Animations-Fenster „${title}“ geöffnet`, 'success');
+    return animWin.id;
+  },
+
+  getActiveSubScene(winOverride = null) {
+    const win = winOverride || get().getActiveWindow();
+    if (!win || win.kind !== 'animation') return null;
+    return win.subScenes.find((sc) => sc.id === win.activeSubSceneId) || win.subScenes[0] || null;
+  },
+
+  updateAnimWindow(winId, patchOrFn) {
+    set((s) => ({
+      windows: s.windows.map((w) => {
+        if (w.id !== winId || w.kind !== 'animation') return w;
+        return typeof patchOrFn === 'function' ? patchOrFn(w) : { ...w, ...patchOrFn };
+      })
+    }));
+  },
+
+  updateActiveSubScene(winId, updaterFn) {
+    set((s) => ({
+      windows: s.windows.map((w) => {
+        if (w.id !== winId || w.kind !== 'animation') return w;
+        const nextSubs = w.subScenes.map((sc) => {
+          if (sc.id !== w.activeSubSceneId) return sc;
+          const draft = deepClone(sc);
+          const res = updaterFn(draft, w);
+          return res || draft;
+        });
+        return { ...w, subScenes: nextSubs };
+      })
+    }));
+  },
+
+  addAnimSubScene(winId, customTitle = null) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    if (!win) return;
+    const nextTitle = customTitle || `Unterszene ${win.subScenes.length + 1}`;
+    const newSub = createSubScene(nextTitle);
+    get().updateAnimWindow(winId, (w) => ({
+      ...w,
+      subScenes: [...w.subScenes, newSub],
+      activeSubSceneId: newSub.id,
+      activeViewCameraId: 'view',
+      selectedKind: 'camera',
+      selectedId: newSub.cameras[0]?.id || null,
+      selectedBoneName: null
+    }));
+    set({ animPlaying: false });
+    get().showToast(`„${nextTitle}“ erstellt`, 'success');
+  },
+
+  switchAnimSubScene(winId, subSceneId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    if (!win || win.activeSubSceneId === subSceneId) return;
+    const target = win.subScenes.find((sc) => sc.id === subSceneId);
+    if (!target) return;
+    get().updateAnimWindow(winId, {
+      activeSubSceneId: target.id,
+      activeViewCameraId: 'view',
+      selectedKind: target.actors[0] ? 'actor' : 'camera',
+      selectedId: target.actors[0]?.id || target.cameras[0]?.id || null,
+      selectedBoneName: null
+    });
+    set({ animPlaying: false });
+  },
+
+  duplicateAnimSubScene(winId, subSceneId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    if (!win) return;
+    const src = win.subScenes.find((sc) => sc.id === subSceneId);
+    if (!src) return;
+    const copy = deepClone(src);
+    copy.id = nextAnimId('sub');
+    copy.title = `${src.title} Kopie`;
+    get().updateAnimWindow(winId, (w) => ({
+      ...w,
+      subScenes: [...w.subScenes, copy],
+      activeSubSceneId: copy.id,
+      activeViewCameraId: 'view',
+      selectedBoneName: null
+    }));
+    set({ animPlaying: false });
+    get().showToast(`Unterszene „${copy.title}“ dupliziert`, 'success');
+  },
+
+  renameAnimSubScene(winId, subSceneId, newTitle) {
+    const clean = String(newTitle || '').trim();
+    if (!clean) return;
+    get().updateAnimWindow(winId, (w) => ({
+      ...w,
+      subScenes: w.subScenes.map((sc) => (sc.id === subSceneId ? { ...sc, title: clean } : sc))
+    }));
+  },
+
+  deleteAnimSubScene(winId, subSceneId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    if (!win || win.subScenes.length <= 1) {
+      get().showToast('Mindestens eine Unterszene muss erhalten bleiben', 'muted');
+      return;
+    }
+    const nextSubs = win.subScenes.filter((sc) => sc.id !== subSceneId);
+    const nextActive = nextSubs[0];
+    get().updateAnimWindow(winId, {
+      subScenes: nextSubs,
+      activeSubSceneId: win.activeSubSceneId === subSceneId ? nextActive.id : win.activeSubSceneId,
+      activeViewCameraId: 'view',
+      selectedKind: 'camera',
+      selectedId: nextActive.cameras[0]?.id || null,
+      selectedBoneName: null
+    });
+    set({ animPlaying: false });
+    get().showToast('Unterszene gelöscht', 'info');
+  },
+
+  addModelObjectToAnim(winId, modelObj) {
+    if (!modelObj) return null;
+    const actorId = nextAnimId('act');
+    const actor = {
+      id: actorId,
+      name: modelObj.name || 'Objekt',
+      sourceKind: 'model_snapshot',
+      modelSnapshot: deepClone(modelObj),
+      rigAssetId: null,
+      boneInfos: [],
+      hasBones: false,
+      visible: true,
+      position: [...(modelObj.position || [0, 0, 0])],
+      rotation: [...(modelObj.rotation || [0, 0, 0])],
+      scale: [...(modelObj.scale || [1, 1, 1])],
+      bonePose: {}
+    };
+    get().updateActiveSubScene(winId, (sc) => {
+      sc.actors.push(actor);
+    });
+    get().updateAnimWindow(winId, {
+      selectedKind: 'actor',
+      selectedId: actorId,
+      selectedBoneName: null,
+      toolMode: 'object',
+      rightTab: 'inspector'
+    });
+    get().showToast(`„${actor.name}“ zur Unterszene hinzugefügt`, 'success');
+    return actor;
+  },
+
+  addRiggedActorToAnim(winId, rigInfo) {
+    if (!rigInfo) return null;
+    const actorId = nextAnimId('act');
+    const actor = {
+      id: actorId,
+      name: rigInfo.name || 'Charakter',
+      sourceKind: 'rigged',
+      modelSnapshot: null,
+      rigAssetId: rigInfo.assetId,
+      format: rigInfo.format,
+      boneInfos: rigInfo.boneInfos || [],
+      hasBones: Boolean(rigInfo.hasBones),
+      visible: true,
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      bonePose: {}
+    };
+    get().updateActiveSubScene(winId, (sc) => {
+      sc.actors.push(actor);
+    });
+    get().updateAnimWindow(winId, {
+      selectedKind: 'actor',
+      selectedId: actorId,
+      selectedBoneName: rigInfo.hasBones ? (rigInfo.boneInfos[0]?.name || null) : null,
+      toolMode: rigInfo.hasBones ? 'pose' : 'object',
+      rightTab: 'inspector'
+    });
+    const boneNote = rigInfo.hasBones ? ` · ${rigInfo.boneInfos.length} Knochen erkannt` : '';
+    get().showToast(`Importiert: „${actor.name}“ (${rigInfo.format}${boneNote})`, 'success');
+    return actor;
+  },
+
+  addAnimCamera(winId, customName = null, poseOverride = null) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!sub) return null;
+    const camNum = sub.cameras.length + 1;
+    const colors = ['#38bdf8', '#a78bfa', '#4ade80', '#fb7185', '#f59e0b'];
+    const cam = createAnimCamera(customName || `Kamera ${camNum}`, {
+      isMain: false,
+      color: colors[(camNum - 2) % colors.length],
+      position: poseOverride?.position || [3.2, 1.8, 3.6],
+      target: poseOverride?.target || [0, 1.0, 0],
+      fov: poseOverride?.fov ?? 40
+    });
+    get().updateActiveSubScene(winId, (sc) => {
+      sc.cameras.push(cam);
+    });
+    get().updateAnimWindow(winId, {
+      selectedKind: 'camera',
+      selectedId: cam.id,
+      selectedBoneName: null,
+      rightTab: 'inspector'
+    });
+    get().showToast(`${cam.name} hinzugefügt`, 'success');
+    return cam;
+  },
+
+  addAnimLight(winId, type = 'point') {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!sub) return null;
+    const lgt = createAnimLight(type, sub.lights);
+    get().updateActiveSubScene(winId, (sc) => {
+      sc.lights.push(lgt);
+    });
+    get().updateAnimWindow(winId, {
+      selectedKind: 'light',
+      selectedId: lgt.id,
+      selectedBoneName: null,
+      rightTab: 'inspector'
+    });
+    get().showToast(`${lgt.name} hinzugefügt`, 'success');
+    return lgt;
+  },
+
+  deleteAnimItem(winId, kind, itemId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!sub) return;
+    if (kind === 'camera') {
+      const target = sub.cameras.find((c) => c.id === itemId);
+      if (!target) return;
+      if (target.isMain || sub.cameras.length <= 1) {
+        get().showToast('Die Haupt-Kamera kann nicht gelöscht werden', 'muted');
+        return;
+      }
+    }
+
+    get().updateActiveSubScene(winId, (sc) => {
+      if (kind === 'actor') {
+        sc.actors = sc.actors.filter((a) => a.id !== itemId);
+        delete sc.timeline.keyframes[`actor:${itemId}:transform`];
+        delete sc.timeline.keyframes[`actor:${itemId}:pose`];
+      } else if (kind === 'camera') {
+        sc.cameras = sc.cameras.filter((c) => c.id !== itemId);
+        delete sc.timeline.keyframes[`camera:${itemId}`];
+        const fallbackId = sc.cameras[0]?.id;
+        sc.timeline.cameraCuts = sc.timeline.cameraCuts
+          .map((cut) => (cut.cameraId === itemId ? { ...cut, cameraId: fallbackId } : cut))
+          .filter((cut) => Boolean(cut.cameraId));
+      } else if (kind === 'light') {
+        sc.lights = sc.lights.filter((l) => l.id !== itemId);
+        delete sc.timeline.keyframes[`light:${itemId}`];
+      }
+    });
+
+    get().updateAnimWindow(winId, (w) => ({
+      ...w,
+      activeViewCameraId: w.activeViewCameraId === itemId ? 'view' : w.activeViewCameraId,
+      selectedId: w.selectedId === itemId ? null : w.selectedId,
+      selectedKind: w.selectedId === itemId ? null : w.selectedKind,
+      selectedBoneName: w.selectedId === itemId ? null : w.selectedBoneName
+    }));
+    get().showToast('Element entfernt', 'info');
+  },
+
+  setAnimKeyframe(winId, trackKey, frame, value) {
+    const f = Math.max(0, Math.round(Number(frame) || 0));
+    get().updateActiveSubScene(winId, (sc) => {
+      const list = sc.timeline.keyframes[trackKey] || [];
+      const filtered = list.filter((k) => k.frame !== f);
+      filtered.push({ frame: f, value: deepClone(value) });
+      filtered.sort((a, b) => a.frame - b.frame);
+      sc.timeline.keyframes[trackKey] = filtered;
+    });
+  },
+
+  deleteAnimKeyframe(winId, trackKey, frame) {
+    const f = Math.round(Number(frame) || 0);
+    get().updateActiveSubScene(winId, (sc) => {
+      if (!sc.timeline.keyframes[trackKey]) return;
+      sc.timeline.keyframes[trackKey] = sc.timeline.keyframes[trackKey].filter((k) => k.frame !== f);
+      if (sc.timeline.keyframes[trackKey].length === 0) {
+        delete sc.timeline.keyframes[trackKey];
+      }
+    });
+  },
+
+  addAnimCameraCut(winId, frame, cameraId) {
+    const f = Math.max(0, Math.round(Number(frame) || 0));
+    get().updateActiveSubScene(winId, (sc) => {
+      const filtered = sc.timeline.cameraCuts.filter((c) => c.frame !== f);
+      filtered.push({ frame: f, cameraId });
+      filtered.sort((a, b) => a.frame - b.frame);
+      sc.timeline.cameraCuts = filtered;
+    });
+    get().showToast(`Kamera-Schnitt auf Frame ${f} gesetzt`, 'success');
+  },
+
+  removeAnimCameraCut(winId, frame) {
+    const f = Math.round(Number(frame) || 0);
+    if (f === 0) {
+      get().showToast('Der Start-Schnitt bei Frame 0 bleibt bestehen', 'muted');
+      return;
+    }
+    get().updateActiveSubScene(winId, (sc) => {
+      sc.timeline.cameraCuts = sc.timeline.cameraCuts.filter((c) => c.frame !== f);
+    });
+  },
+
+  recordSelectedKeyframe(winId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!win || !sub) return;
+    const f = Math.round(sub.timeline.currentFrame || 0);
+
+    if (win.selectedKind === 'actor' && win.selectedId) {
+      const actor = sub.actors.find((a) => a.id === win.selectedId);
+      if (!actor) return;
+      get().setAnimKeyframe(winId, `actor:${actor.id}:transform`, f, {
+        position: [...actor.position],
+        rotation: [...actor.rotation],
+        scale: [...actor.scale]
+      });
+      if (actor.hasBones) {
+        get().setAnimKeyframe(winId, `actor:${actor.id}:pose`, f, { ...(actor.bonePose || {}) });
+      }
+      get().showToast(`Keyframe für „${actor.name}“ bei Frame ${f} gesetzt`, 'success');
+    } else if (win.selectedKind === 'camera' && win.selectedId) {
+      const cam = sub.cameras.find((c) => c.id === win.selectedId);
+      if (!cam) return;
+      get().setAnimKeyframe(winId, `camera:${cam.id}`, f, {
+        position: [...cam.position],
+        target: [...cam.target],
+        fov: cam.fov,
+        roll: cam.roll || 0
+      });
+      get().showToast(`Kamera-Keyframe für „${cam.name}“ bei Frame ${f} gesetzt`, 'success');
+    } else if (win.selectedKind === 'light' && win.selectedId) {
+      const lgt = sub.lights.find((l) => l.id === win.selectedId);
+      if (!lgt) return;
+      get().setAnimKeyframe(winId, `light:${lgt.id}`, f, {
+        position: [...lgt.position],
+        target: [...lgt.target],
+        intensity: lgt.intensity,
+        color: lgt.color
+      });
+      get().showToast(`Licht-Keyframe für „${lgt.name}“ bei Frame ${f} gesetzt`, 'success');
+    } else {
+      get().showToast('Bitte zuerst ein Objekt, eine Kamera oder ein Licht auswählen', 'muted');
+    }
+  },
+
+  recordGlobalLightKeyframe(winId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!win || !sub) return;
+    const f = Math.round(sub.timeline.currentFrame || 0);
+    const gl = sub.globalLight || {};
+    get().setAnimKeyframe(winId, 'globalLight', f, {
+      enabled: gl.enabled !== false,
+      sunAzimuth: gl.sunAzimuth ?? 42,
+      sunElevation: gl.sunElevation ?? 52,
+      sunIntensity: gl.sunIntensity ?? 1.3,
+      sunColor: gl.sunColor || '#fff8ec',
+      ambientIntensity: gl.ambientIntensity ?? 0.52,
+      hemiIntensity: gl.hemiIntensity ?? 0.42
+    });
+    get().showToast(`Gesamtlicht-Keyframe bei Frame ${f} gesetzt`, 'success');
+  },
+
+  setActorBoneRotation(winId, actorId, boneName, quatArray) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    if (!win) return;
+    get().updateActiveSubScene(winId, (sc) => {
+      const actor = sc.actors.find((a) => a.id === actorId);
+      if (!actor) return;
+      if (!actor.bonePose) actor.bonePose = {};
+      if (quatArray) {
+        actor.bonePose[boneName] = quatArray.map((n) => Number(n.toFixed(5)));
+      } else {
+        delete actor.bonePose[boneName];
+      }
+      if (win.autoKey) {
+        const f = Math.round(sc.timeline.currentFrame || 0);
+        const key = `actor:${actor.id}:pose`;
+        const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+        list.push({ frame: f, value: deepClone(actor.bonePose) });
+        list.sort((a, b) => a.frame - b.frame);
+        sc.timeline.keyframes[key] = list;
+      }
+    });
+  },
+
+  applyStarterPoseToActor(winId, actorId, presetId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!win || !sub) return;
+    const actor = sub.actors.find((a) => a.id === actorId);
+    if (!actor || !actor.hasBones) return;
+    const poseMap = buildPoseMapFromPreset(presetId, actor.boneInfos || []);
+    get().updateActiveSubScene(winId, (sc) => {
+      const target = sc.actors.find((a) => a.id === actorId);
+      if (!target) return;
+      target.bonePose = poseMap;
+      if (win.autoKey) {
+        const f = Math.round(sc.timeline.currentFrame || 0);
+        const key = `actor:${target.id}:pose`;
+        const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+        list.push({ frame: f, value: deepClone(poseMap) });
+        list.sort((a, b) => a.frame - b.frame);
+        sc.timeline.keyframes[key] = list;
+      }
+    });
+    get().showToast(`Start-Pose angewendet`, 'success');
   },
 
   // --- Paint Settings & Custom Texture Templates ---
@@ -713,6 +1275,39 @@ export const store = createStore((set, get) => ({
     set({ customTextures: next });
   },
 
+  saveCustomSticker(name, dataUrl, width = 256, height = 256) {
+    if (!dataUrl) return null;
+    const cleanName = (name || 'Eigener Sticker').trim() || 'Eigener Sticker';
+    const item = {
+      id: `cstk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name: cleanName,
+      dataUrl,
+      width,
+      height
+    };
+    const next = [item, ...get().customStickers].slice(0, 24);
+    saveCustomStickers(next);
+    set({
+      customStickers: next,
+      paintStickerId: item.id,
+      paintTool: 'sticker',
+      paintNavMode: 'paint'
+    });
+    get().showToast(`Sticker "${cleanName}" hochgeladen`, 'success');
+    return item;
+  },
+
+  deleteCustomSticker(id) {
+    const s = get();
+    const next = s.customStickers.filter((st) => st.id !== id);
+    saveCustomStickers(next);
+    const patch = { customStickers: next };
+    if (s.paintStickerId === id) {
+      patch.paintStickerId = 'window';
+    }
+    set(patch);
+  },
+
   // --- Model Window Undo/Redo & Scene Actions ---
   pushHistory() {
     const { objects, selectedId, past } = get();
@@ -739,7 +1334,8 @@ export const store = createStore((set, get) => ({
       selectedId: prev.selectedId,
       past: nextPast,
       future: nextFuture,
-      modalOp: null
+      modalOp: null,
+      fuseSelectedIds: []
     });
     get().showToast('Rückgängig (Strg+Z)', 'info');
   },
@@ -758,7 +1354,8 @@ export const store = createStore((set, get) => ({
       selectedId: next.selectedId,
       past: nextPast,
       future: nextFuture,
-      modalOp: null
+      modalOp: null,
+      fuseSelectedIds: []
     });
     get().showToast('Wiederhergestellt', 'info');
   },
@@ -768,7 +1365,194 @@ export const store = createStore((set, get) => ({
   },
 
   setTransformMode(mode) {
-    set({ transformMode: mode });
+    const s = get();
+    if (mode === 'fuse') {
+      const validIds = new Set(s.objects.map((o) => o.id));
+      let nextFuse = s.fuseSelectedIds.filter((id) => validIds.has(id));
+      if (nextFuse.length === 0 && s.selectedId && validIds.has(s.selectedId)) {
+        nextFuse = [s.selectedId];
+      }
+      set({ transformMode: 'fuse', fuseSelectedIds: nextFuse, modalOp: null });
+      return;
+    }
+    set({ transformMode: mode, fuseSelectedIds: [], modalOp: null });
+  },
+
+  setCutCapEnabled(enabled) {
+    set({ cutCapEnabled: Boolean(enabled) });
+  },
+
+  setFuseColorMode(mode) {
+    set({ fuseColorMode: mode === 'first' ? 'first' : 'preserve' });
+  },
+
+  toggleFuseCandidate(id) {
+    if (!id) return;
+    const s = get();
+    if (!s.objects.some((o) => o.id === id)) return;
+    const exists = s.fuseSelectedIds.includes(id);
+    const nextIds = exists
+      ? s.fuseSelectedIds.filter((x) => x !== id)
+      : [...s.fuseSelectedIds, id];
+    const nextSel = exists ? (nextIds[nextIds.length - 1] || s.selectedId) : id;
+    set({ fuseSelectedIds: nextIds, selectedId: nextSel });
+  },
+
+  clearFuseSelection() {
+    set({ fuseSelectedIds: [] });
+  },
+
+  cutSelectedObjectWithPlane(worldPlane) {
+    const s = get();
+    const obj = s.objects.find((o) => o.id === s.selectedId);
+    if (!obj) {
+      s.showToast('Bitte zuerst ein 3D-Objekt zum Schneiden auswählen', 'error');
+      return false;
+    }
+
+    const res = sliceSceneObject(obj, worldPlane, s.cutCapEnabled);
+    if (!res.ok) {
+      s.showToast('Schnittlinie hat das ausgewählte Objekt nicht vollständig geteilt', 'muted');
+      return false;
+    }
+
+    s.pushHistory();
+
+    const makeUniqueName = (base, taken) => {
+      let candidate = base;
+      let n = 2;
+      while (taken.has(candidate)) {
+        candidate = `${base} ${n}`;
+        n += 1;
+      }
+      taken.add(candidate);
+      return candidate;
+    };
+
+    const otherObjects = s.objects.filter((o) => o.id !== obj.id);
+    const takenNames = new Set(otherObjects.map((o) => o.name));
+    const baseLabel = obj.name.replace(/\s*\(Teil [AB]\d*\)$/i, '');
+
+    const makePiece = (pieceInfo, suffix) =>
+      createObjectFromTemplate(
+        'custom_mesh',
+        {
+          name: makeUniqueName(`${baseLabel} (Teil ${suffix})`, takenNames),
+          position: pieceInfo.pivot,
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          params: {
+            assetId: pieceInfo.assetId,
+            useOriginalMaterials: pieceInfo.useOriginalMaterials,
+            meshOrigin: 'cut',
+            partCount: pieceInfo.partCount
+          },
+          material: {
+            color: pieceInfo.primaryColor || obj.material?.color || '#d9dde6',
+            accentColor: obj.material?.accentColor || '#64748b',
+            celSteps: obj.material?.celSteps ?? 3,
+            shadowStrength: obj.material?.shadowStrength ?? 0.55
+          },
+          outline: {
+            enabled: obj.outline?.enabled ?? true,
+            thickness: obj.outline?.thickness ?? 0.028,
+            color: obj.outline?.color || '#0b0c10'
+          }
+        },
+        otherObjects
+      );
+
+    const objA = makePiece(res.pieceA, 'A');
+    const objB = makePiece(res.pieceB, 'B');
+
+    const idx = s.objects.findIndex((o) => o.id === obj.id);
+    const nextObjects = [...s.objects];
+    nextObjects.splice(idx, 1, objA, objB);
+
+    set({
+      objects: nextObjects,
+      selectedId: objB.id,
+      modalOp: null
+    });
+    get().showToast(`„${obj.name}“ in 2 getrennte Teile geschnitten`, 'success');
+    return true;
+  },
+
+  fuseSelectedObjects() {
+    const s = get();
+    const byId = new Map(s.objects.map((o) => [o.id, o]));
+    const targets = s.fuseSelectedIds.map((id) => byId.get(id)).filter(Boolean);
+
+    if (targets.length < 2) {
+      s.showToast('Bitte mindestens 2 Objekte nacheinander zum Fusionieren anklicken', 'error');
+      return null;
+    }
+
+    const res = fuseSceneObjects(targets, s.fuseColorMode);
+    if (!res.ok) {
+      s.showToast('Objekte konnten nicht fusioniert werden', 'error');
+      return null;
+    }
+
+    s.pushHistory();
+
+    const primaryObj = targets[0];
+    const targetIdSet = new Set(targets.map((o) => o.id));
+    const remaining = s.objects.filter((o) => !targetIdSet.has(o.id));
+
+    const fusedObj = createObjectFromTemplate(
+      'custom_mesh',
+      {
+        name: `${primaryObj.name} Fusion`,
+        position: res.fused.pivot,
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        params: {
+          assetId: res.fused.assetId,
+          useOriginalMaterials: res.fused.useOriginalMaterials,
+          meshOrigin: 'fuse',
+          partCount: res.fused.partCount
+        },
+        material: {
+          color: res.fused.primaryColor || primaryObj.material?.color || '#d9dde6',
+          accentColor: primaryObj.material?.accentColor || '#64748b',
+          celSteps: primaryObj.material?.celSteps ?? 3,
+          shadowStrength: primaryObj.material?.shadowStrength ?? 0.55
+        },
+        outline: {
+          enabled: primaryObj.outline?.enabled ?? true,
+          thickness: primaryObj.outline?.thickness ?? 0.028,
+          color: primaryObj.outline?.color || '#0b0c10'
+        }
+      },
+      remaining
+    );
+
+    const firstIdx = s.objects.findIndex((o) => targetIdSet.has(o.id));
+    const nextObjects = [];
+    let inserted = false;
+    for (let i = 0; i < s.objects.length; i++) {
+      const o = s.objects[i];
+      if (targetIdSet.has(o.id)) {
+        if (!inserted && i === firstIdx) {
+          nextObjects.push(fusedObj);
+          inserted = true;
+        }
+      } else {
+        nextObjects.push(o);
+      }
+    }
+    if (!inserted) nextObjects.push(fusedObj);
+
+    set({
+      objects: nextObjects,
+      selectedId: fusedObj.id,
+      fuseSelectedIds: [],
+      transformMode: 'translate',
+      modalOp: null
+    });
+    get().showToast(`${targets.length} Objekte zu „${fusedObj.name}“ fusioniert`, 'success');
+    return fusedObj;
   },
 
   toggleSnap() {
@@ -818,6 +1602,49 @@ export const store = createStore((set, get) => ({
     get().showToast('Studio-Farben zurückgesetzt', 'info');
   },
 
+  setFileSettings(patch) {
+    const next = { ...get().fileSettings, ...patch };
+    saveFileSettings(next);
+    set({ fileSettings: next });
+  },
+
+  resetFileSettings() {
+    const next = { ...DEFAULT_FILE_SETTINGS };
+    saveFileSettings(next);
+    set({ fileSettings: next });
+    get().showToast('Speicher-, Export- & Foto-Pfade zurückgesetzt', 'info');
+  },
+
+  setKeybinding(actionId, binding) {
+    if (!actionId || !binding?.key) return;
+    const next = {
+      ...get().keybindings,
+      [actionId]: {
+        key: String(binding.key).toLowerCase(),
+        ctrl: Boolean(binding.ctrl),
+        shift: Boolean(binding.shift),
+        alt: Boolean(binding.alt)
+      }
+    };
+    saveKeybindings(next);
+    set({ keybindings: next });
+  },
+
+  resetKeybinding(actionId) {
+    const def = KEYBINDING_DEFS.find((d) => d.id === actionId);
+    if (!def) return;
+    const next = { ...get().keybindings, [actionId]: { ...def.defaultBinding } };
+    saveKeybindings(next);
+    set({ keybindings: next });
+  },
+
+  resetAllKeybindings() {
+    const next = getDefaultKeybindings();
+    saveKeybindings(next);
+    set({ keybindings: next });
+    get().showToast('Alle Keybindings auf Standard zurückgesetzt', 'info');
+  },
+
   addObject(type, overrides = {}) {
     get().pushHistory();
     const existing = get().objects;
@@ -844,10 +1671,11 @@ export const store = createStore((set, get) => ({
         assetId: assetInfo.assetId,
         fileName: assetInfo.fileName,
         format: assetInfo.format,
-        useOriginalMaterials: true
+        useOriginalMaterials: true,
+        smoothShading: false
       },
       material: { color: '#ffffff', accentColor: '#64748b', celSteps: 3, shadowStrength: 0.5 },
-      outline: { enabled: true, thickness: 0.02, color: '#0b0c10' }
+      outline: { enabled: true, thickness: 0.008, color: '#0b0c10' }
     });
     get().showToast(`Importiert: ${obj.name} (${assetInfo.format}, ${assetInfo.triCount.toLocaleString('de-DE')} Tris)`, 'success');
     return obj;
@@ -890,9 +1718,11 @@ export const store = createStore((set, get) => ({
     get().pushHistory();
     const nextObjects = objects.filter((o) => o.id !== id);
     const nextSelected = selectedId === id ? (nextObjects[0]?.id || null) : selectedId;
+    const nextFuseIds = get().fuseSelectedIds.filter((fid) => fid !== id);
     set({
       objects: nextObjects,
       selectedId: nextSelected,
+      fuseSelectedIds: nextFuseIds,
       modalOp: null
     });
     get().showToast(`${target.name} gelöscht`, 'info');
@@ -926,7 +1756,7 @@ export const store = createStore((set, get) => ({
 
   clearScene() {
     get().pushHistory();
-    set({ objects: [], selectedId: null, modalOp: null });
+    set({ objects: [], selectedId: null, fuseSelectedIds: [], modalOp: null });
     get().showToast('Leere Szene erstellt', 'info');
   },
 
@@ -936,6 +1766,7 @@ export const store = createStore((set, get) => ({
     set({
       objects: starter,
       selectedId: starter[1]?.id || null,
+      fuseSelectedIds: [],
       modalOp: null
     });
     get().showToast('Anime-Straßenecke geladen', 'success');
@@ -943,12 +1774,14 @@ export const store = createStore((set, get) => ({
 
   exportProjectJSON() {
     const { objects, lightAzimuth, lightElevation, lightIntensity, ambientIntensity } = get();
+    const customAssets = serializeAssetsForObjects(objects);
     return JSON.stringify(
       {
         app: 'AAPimation',
-        version: 2,
+        version: 3,
         lighting: { lightAzimuth, lightElevation, lightIntensity, ambientIntensity },
-        objects
+        objects,
+        customAssets
       },
       null,
       2
@@ -960,10 +1793,14 @@ export const store = createStore((set, get) => ({
     if (!parsed || !Array.isArray(parsed.objects)) {
       throw new Error('Ungültiges AAPimation-Projektformat');
     }
+    if (parsed.customAssets) {
+      deserializeAssets(parsed.customAssets);
+    }
     get().pushHistory();
     set({
       objects: parsed.objects,
       selectedId: parsed.objects[0]?.id || null,
+      fuseSelectedIds: [],
       ...(parsed.lighting || {}),
       modalOp: null
     });
