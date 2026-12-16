@@ -49,6 +49,14 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function getAiStyleLabel(val) {
+  const n = Number(val);
+  if (n <= 20) return 'Comic / Anime';
+  if (n <= 48) return 'Handgemalt';
+  if (n <= 76) return 'Semi-Realistisch';
+  return 'Fotorealistisch';
+}
+
 export function initPaintUI(
   leftToolbarEl,
   outlinerEl,
@@ -59,6 +67,44 @@ export function initPaintUI(
   paintBannerEl,
   onTriggerTextureUpload
 ) {
+  const bubbleShapeBarEl = document.getElementById('paint-bubble-shape-bar');
+  const bubbleTileBtnEl = document.getElementById('paint-bubble-tile-btn');
+  const aiGenBusyByWin = new Set();
+  const aiGenErrorByWin = new Map();
+
+  bubbleShapeBarEl?.querySelectorAll('[data-bshape]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const win = store.getState().getActiveWindow();
+      if (!win || win.kind !== 'paint' || win.paintTarget !== 'bubble') return;
+      store.getState().updatePaintWindowMeta(win.id, { bubblePreviewShape: btn.dataset.bshape });
+    });
+  });
+
+  bubbleTileBtnEl?.addEventListener('click', () => {
+    const win = store.getState().getActiveWindow();
+    if (!win || win.kind !== 'paint' || win.paintTarget !== 'bubble') return;
+    store.getState().updatePaintWindowMeta(win.id, { bubbleTilePreview: !win.bubbleTilePreview });
+  });
+
+  function syncBubbleShapeHud(win) {
+    if (!bubbleShapeBarEl) return;
+    if (!win || win.kind !== 'paint' || win.paintTarget !== 'bubble') {
+      bubbleShapeBarEl.classList.add('hidden');
+      return;
+    }
+    bubbleShapeBarEl.classList.remove('hidden');
+    const activeShape = ['sphere', 'cube', 'plane'].includes(win.bubblePreviewShape)
+      ? win.bubblePreviewShape
+      : 'sphere';
+    bubbleShapeBarEl.querySelectorAll('[data-bshape]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.bshape === activeShape);
+    });
+    if (bubbleTileBtnEl) {
+      bubbleTileBtnEl.classList.toggle('hidden', activeShape !== 'plane');
+      bubbleTileBtnEl.classList.toggle('active', Boolean(win.bubbleTilePreview));
+    }
+  }
+
   function renderPaintBanner(state, win) {
     if (!paintBannerEl) return;
     if (!win || win.kind !== 'paint') {
@@ -290,19 +336,21 @@ export function initPaintUI(
           ${
             state.customStickers.length > 0
               ? `
-            <div class="section-label" style="margin:2px 0 0;"><span>Eigene Sticker (${state.customStickers.length})</span></div>
-            <div class="sticker-grid">
-              ${state.customStickers
-                .map(
-                  (cs) => `
-                <div class="sticker-card ${state.paintStickerId === cs.id ? 'active' : ''}" data-sticker-id="${cs.id}" title="${escapeHtml(cs.name)}">
-                  <img src="${cs.dataUrl}" alt="${escapeHtml(cs.name)}" />
-                  <span>${escapeHtml(cs.name)}</span>
-                  <button type="button" class="texture-del-btn" data-del-cstk="${cs.id}" title="Sticker löschen">×</button>
-                </div>
-              `
-                )
-                .join('')}
+            <div>
+              <div class="section-label" style="margin:2px 0 4px;"><span>Eigene Sticker (${state.customStickers.length})</span></div>
+              <div class="sticker-grid">
+                ${state.customStickers
+                  .map(
+                    (cs) => `
+                  <div class="sticker-card ${state.paintStickerId === cs.id ? 'active' : ''}" data-sticker-id="${cs.id}" title="${escapeHtml(cs.name)}">
+                    <img src="${cs.dataUrl}" alt="${escapeHtml(cs.name)}" />
+                    <span>${escapeHtml(cs.name)}</span>
+                    <button type="button" class="texture-del-btn" data-del-cstk="${cs.id}" title="Sticker löschen">×</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
             </div>
           `
               : ''
@@ -636,7 +684,7 @@ export function initPaintUI(
         </div>
       `
       : `
-        <div class="panel-header">
+        <div class="panel-header" data-collapse-key="paint-outliner-obj">
           <h2 class="panel-title">🎨 ${escapeHtml(obj?.name || 'Objekt')}</h2>
         </div>
         <p style="margin:0 0 8px;font-size:12px;color:var(--text-muted);">
@@ -705,7 +753,109 @@ export function initPaintUI(
       store.getState().closeWindow(win.id);
     });
 
+    const aiStyle = typeof win.bubbleAiStyle === 'number' ? win.bubbleAiStyle : 30;
+    const aiSeamless = win.bubbleAiSeamless !== false;
+    const isAiBusy = aiGenBusyByWin.has(win.id);
+    const aiError = aiGenErrorByWin.get(win.id) || '';
+    const ov = win.bubbleAiOverlay?.active ? win.bubbleAiOverlay : null;
+
+    const aiGeneratorSection = isBubble
+      ? `
+      <div class="inspector-section ai-tex-card">
+        <div class="inspector-section-title">
+          <span>✨ KI-Textur generieren</span>
+          <span class="ai-style-badge" id="bubble-ai-style-label">${getAiStyleLabel(aiStyle)}</span>
+        </div>
+        <textarea
+          id="bubble-ai-prompt"
+          class="text-input ai-tex-prompt"
+          rows="2"
+          placeholder="z. B. Moosbewachsene Steinmauer, Anime-Holzplanken, bunte Ziegel…"
+        >${escapeHtml(win.bubbleAiPrompt || '')}</textarea>
+        <div class="control-row" style="margin-top:6px;">
+          <span class="control-label">Stil</span>
+          <div class="control-right" style="flex:1;justify-content:flex-end;">
+            <input type="range" id="bubble-ai-style" class="range-slider" min="0" max="100" step="1" value="${aiStyle}" />
+            <span class="val-pill" id="bubble-ai-style-val">${aiStyle}%</span>
+          </div>
+        </div>
+        <div class="ai-style-scale">
+          <span>Comic</span>
+          <span>Handgemalt</span>
+          <span>Realistisch</span>
+        </div>
+        <div class="control-row" style="margin-top:5px;">
+          <label class="switch-label">
+            <input type="checkbox" id="bubble-ai-seamless" ${aiSeamless ? 'checked' : ''} />
+            <span>Nahtlos kachelbar (Seamless)</span>
+          </label>
+        </div>
+        <button
+          type="button"
+          id="bubble-ai-generate"
+          class="btn btn-teal"
+          style="width:100%;justify-content:center;margin-top:7px;"
+          ${isAiBusy ? 'disabled' : ''}
+        >
+          ${isAiBusy ? '⏳ Generiere Textur…' : '✨ Textur generieren'}
+        </button>
+        <div id="bubble-ai-error" class="ai-tex-error ${aiError ? '' : 'hidden'}">${escapeHtml(aiError)}</div>
+        ${
+          ov
+            ? `
+          <div class="ai-overlay-box">
+            <div class="ai-overlay-head">
+              <span>🎛 KI-Ebene anpassen</span>
+              <span class="anim-mini-tag teal">Live</span>
+            </div>
+            <div class="control-row">
+              <span class="control-label">Deckkraft</span>
+              <div class="control-right">
+                <input type="range" id="bubble-ai-op" class="range-slider" min="0" max="100" step="1" value="${Math.round((ov.opacity ?? 1) * 100)}" />
+                <span class="val-pill">${Math.round((ov.opacity ?? 1) * 100)}%</span>
+              </div>
+            </div>
+            <div class="control-row">
+              <span class="control-label">Kacheln</span>
+              <div class="control-right">
+                <input type="range" id="bubble-ai-scale" class="range-slider" min="0.5" max="4" step="0.1" value="${Number(ov.scale ?? 1).toFixed(1)}" />
+                <span class="val-pill">${Number(ov.scale ?? 1).toFixed(1)}×</span>
+              </div>
+            </div>
+            <div class="control-row">
+              <span class="control-label">Helligkeit</span>
+              <div class="control-right">
+                <input type="range" id="bubble-ai-bright" class="range-slider" min="50" max="150" step="1" value="${Math.round((ov.brightness ?? 1) * 100)}" />
+                <span class="val-pill">${Math.round((ov.brightness ?? 1) * 100)}%</span>
+              </div>
+            </div>
+            <div class="control-row">
+              <span class="control-label">Mischmodus</span>
+              <select id="bubble-ai-blend" class="select-input" style="flex:1;max-width:148px;">
+                <option value="source-over" ${(ov.blendMode || 'source-over') === 'source-over' ? 'selected' : ''}>Normal</option>
+                <option value="multiply" ${ov.blendMode === 'multiply' ? 'selected' : ''}>Multiplizieren</option>
+                <option value="overlay" ${ov.blendMode === 'overlay' ? 'selected' : ''}>Überlagern</option>
+                <option value="soft-light" ${ov.blendMode === 'soft-light' ? 'selected' : ''}>Weiches Licht</option>
+              </select>
+            </div>
+            <div class="fuse-action-row" style="margin-top:6px;">
+              <button type="button" id="bubble-ai-bake" class="btn btn-primary btn-compact" style="flex:1;justify-content:center;">✓ Fest einbacken</button>
+              <button type="button" id="bubble-ai-discard" class="btn btn-danger btn-compact">✕ Verwerfen</button>
+            </div>
+            <div class="tool-options-hint" style="margin-top:4px;">
+              Direktes Übermalen backt die Ebene automatisch mit Undo ein.
+            </div>
+          </div>
+        `
+            : ''
+        }
+      </div>
+    `
+      : '';
+
     inspectorEl.innerHTML = `
+      ${aiGeneratorSection}
+
       <div class="inspector-section">
         <div class="inspector-section-title">
           <span>Eigene Texturvorlagen (${state.customTextures.length})</span>
@@ -759,6 +909,153 @@ export function initPaintUI(
       </div>
     `;
 
+    if (isBubble) {
+      const promptEl = inspectorEl.querySelector('#bubble-ai-prompt');
+      const styleEl = inspectorEl.querySelector('#bubble-ai-style');
+      const styleValEl = inspectorEl.querySelector('#bubble-ai-style-val');
+      const styleLblEl = inspectorEl.querySelector('#bubble-ai-style-label');
+      const seamlessEl = inspectorEl.querySelector('#bubble-ai-seamless');
+      const genBtnEl = inspectorEl.querySelector('#bubble-ai-generate');
+      const errEl = inspectorEl.querySelector('#bubble-ai-error');
+
+      promptEl?.addEventListener('input', (e) => {
+        store.getState().updatePaintWindowMeta(win.id, { bubbleAiPrompt: e.target.value });
+      });
+
+      styleEl?.addEventListener('input', (e) => {
+        const v = Number(e.target.value);
+        if (styleValEl) styleValEl.textContent = `${v}%`;
+        if (styleLblEl) styleLblEl.textContent = getAiStyleLabel(v);
+        store.getState().updatePaintWindowMeta(win.id, { bubbleAiStyle: v });
+      });
+
+      seamlessEl?.addEventListener('change', (e) => {
+        store.getState().updatePaintWindowMeta(win.id, { bubbleAiSeamless: e.target.checked });
+      });
+
+      const syncOverlayMetaPatch = (patch) => {
+        const curWin = store.getState().windows.find((w) => w.id === win.id);
+        if (curWin?.bubbleAiOverlay?.active) {
+          store.getState().updatePaintWindowMeta(win.id, {
+            bubbleAiOverlay: { ...curWin.bubbleAiOverlay, ...patch }
+          });
+        }
+      };
+
+      const bindOverlaySlider = (sel, key, parseVal, fmt) => {
+        const el = inspectorEl.querySelector(sel);
+        if (!el) return;
+        el.addEventListener('input', () => {
+          const v = parseVal(el.value);
+          const pill = el.parentElement?.querySelector('.val-pill');
+          if (pill) pill.textContent = fmt(v);
+          paintViewport.updatePendingAiOverlay({ [key]: v });
+        });
+        el.addEventListener('change', () => {
+          const v = parseVal(el.value);
+          syncOverlayMetaPatch({ [key]: v });
+        });
+      };
+
+      bindOverlaySlider('#bubble-ai-op', 'opacity', (s) => Number(s) / 100, (v) => `${Math.round(v * 100)}%`);
+      bindOverlaySlider('#bubble-ai-scale', 'scale', (s) => Number(s), (v) => `${v.toFixed(1)}×`);
+      bindOverlaySlider('#bubble-ai-bright', 'brightness', (s) => Number(s) / 100, (v) => `${Math.round(v * 100)}%`);
+
+      inspectorEl.querySelector('#bubble-ai-blend')?.addEventListener('change', (e) => {
+        const blendMode = e.target.value;
+        paintViewport.updatePendingAiOverlay({ blendMode });
+        syncOverlayMetaPatch({ blendMode });
+      });
+
+      inspectorEl.querySelector('#bubble-ai-bake')?.addEventListener('click', () => {
+        paintViewport.bakePendingAiOverlay(false);
+      });
+
+      inspectorEl.querySelector('#bubble-ai-discard')?.addEventListener('click', () => {
+        paintViewport.discardPendingAiOverlay();
+      });
+
+      genBtnEl?.addEventListener('click', async () => {
+        if (aiGenBusyByWin.has(win.id)) return;
+        const promptText = (promptEl?.value || '').trim();
+        if (!promptText) {
+          const msg = 'Bitte gib zuerst eine Beschreibung für die Textur ein.';
+          aiGenErrorByWin.set(win.id, msg);
+          if (errEl) {
+            errEl.textContent = msg;
+            errEl.classList.remove('hidden');
+          }
+          store.getState().showToast(msg, 'error');
+          promptEl?.focus();
+          return;
+        }
+
+        const styleVal = Number(styleEl?.value ?? 30);
+        const seamlessVal = seamlessEl ? seamlessEl.checked : true;
+
+        aiGenBusyByWin.add(win.id);
+        aiGenErrorByWin.delete(win.id);
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList.add('hidden');
+        }
+        genBtnEl.disabled = true;
+        genBtnEl.textContent = '⏳ Generiere Textur…';
+
+        try {
+          const resp = await fetch('/api/textures/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: promptText,
+              style: styleVal,
+              seamless: seamlessVal
+            })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data?.dataUrl) {
+            throw new Error(data?.error || `Textur-Generierung fehlgeschlagen (${resp.status}).`);
+          }
+
+          const curActive = store.getState().getActiveWindow();
+          if (curActive && curActive.id === win.id) {
+            paintViewport.setPendingAiTexture(data.dataUrl);
+            // If overlay controls were already mounted (regenerating), reset sliders to defaults
+            const resetSlider = (sel, val, label) => {
+              const el = inspectorEl.querySelector(sel);
+              if (el) {
+                el.value = String(val);
+                const pill = el.parentElement?.querySelector('.val-pill');
+                if (pill) pill.textContent = label;
+              }
+            };
+            resetSlider('#bubble-ai-op', 100, '100%');
+            resetSlider('#bubble-ai-scale', '1.0', '1.0×');
+            resetSlider('#bubble-ai-bright', 100, '100%');
+            const blendEl = inspectorEl.querySelector('#bubble-ai-blend');
+            if (blendEl) blendEl.value = 'source-over';
+            store.getState().showToast('KI-Textur generiert — passe sie an oder male direkt darüber!', 'success');
+          }
+        } catch (err) {
+          const msg = err?.message || 'Fehler bei der KI-Textur-Generierung.';
+          aiGenErrorByWin.set(win.id, msg);
+          const curErrEl = inspectorEl.querySelector('#bubble-ai-error');
+          if (curErrEl) {
+            curErrEl.textContent = msg;
+            curErrEl.classList.remove('hidden');
+          }
+          store.getState().showToast(msg, 'error');
+        } finally {
+          aiGenBusyByWin.delete(win.id);
+          const curBtn = inspectorEl.querySelector('#bubble-ai-generate');
+          if (curBtn) {
+            curBtn.disabled = false;
+            curBtn.textContent = '✨ Textur generieren';
+          }
+        }
+      });
+    }
+
     inspectorEl.querySelectorAll('[data-preset-tex]').forEach((card) => {
       card.addEventListener('click', () => {
         paintViewport.applyPresetTexture(card.dataset.presetTex);
@@ -809,6 +1106,7 @@ export function initPaintUI(
 
   function sync(state) {
     const win = state.getActiveWindow();
+    syncBubbleShapeHud(win);
     if (!win || win.kind !== 'paint') {
       prevLeftSig = '';
       prevRightSig = '';
@@ -889,7 +1187,8 @@ export function initPaintUI(
       partCount: partInfo.parts.length,
       activePartIndex: partInfo.activePartIndex,
       assetRev: state.assetRevision || 0,
-      customTexIds: state.customTextures.map((c) => c.id)
+      customTexIds: state.customTextures.map((c) => c.id),
+      bubbleAiOverlayActive: win.paintTarget === 'bubble' ? Boolean(win.bubbleAiOverlay?.active) : false
     });
 
     if (rightSig !== prevRightSig) {

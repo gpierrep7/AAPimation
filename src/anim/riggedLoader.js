@@ -337,6 +337,74 @@ export function disposeObject3DTree(root) {
   });
 }
 
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToArrayBuffer(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+/**
+ * Serializes referenced rigged assets (VRM/GLB/FBX/OBJ/STL) into JSON-safe Base64 entries.
+ */
+export function serializeRiggedAssetsForIds(assetIds) {
+  const serialized = {};
+  for (const id of assetIds || []) {
+    if (!id || serialized[id]) continue;
+    const entry = riggedRegistry.get(id);
+    if (!entry || !entry.buffer) continue;
+    serialized[id] = {
+      assetId: entry.assetId,
+      name: entry.name,
+      fileName: entry.fileName,
+      format: entry.format,
+      ext: entry.ext,
+      boneInfos: entry.boneInfos || [],
+      hasBones: Boolean(entry.hasBones),
+      bufferBase64: arrayBufferToBase64(entry.buffer)
+    };
+  }
+  return serialized;
+}
+
+/**
+ * Restores serialized rigged assets into the in-memory riggedRegistry on project load.
+ */
+export function deserializeRiggedAssets(serializedMap) {
+  if (!serializedMap || typeof serializedMap !== 'object') return;
+  for (const [id, entry] of Object.entries(serializedMap)) {
+    if (!entry || typeof entry.bufferBase64 !== 'string' || !entry.bufferBase64) continue;
+    try {
+      const buffer = base64ToArrayBuffer(entry.bufferBase64);
+      riggedRegistry.set(id, {
+        assetId: entry.assetId || id,
+        name: entry.name || 'Charakter',
+        fileName: entry.fileName || 'Charakter.glb',
+        format: entry.format || (entry.ext || 'GLB').toUpperCase(),
+        ext: entry.ext || 'glb',
+        buffer,
+        boneInfos: Array.isArray(entry.boneInfos) ? entry.boneInfos : [],
+        hasBones: Boolean(entry.hasBones)
+      });
+    } catch {
+      // skip corrupted entry
+    }
+  }
+}
+
 export function disposeAllRiggedAssets() {
   riggedRegistry.clear();
 }

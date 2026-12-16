@@ -74,8 +74,8 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
         <button type="button" id="tb-import-model" class="btn btn-teal" title="3D-Objekt importieren (.vrm, .glb, .gltf, .obj, .fbx, .stl)">⬆ 3D Import</button>
         <button type="button" id="tb-demo" class="btn" ${!isModel ? 'disabled' : ''} title="Anime-Straßenecke laden">Demo-Szene</button>
         <button type="button" id="tb-new" class="btn" ${!isModel ? 'disabled' : ''} title="Leere Szene starten">Neu</button>
-        <button type="button" id="tb-save" class="btn" title="Projekt als JSON speichern">Speichern</button>
-        <button type="button" id="tb-load" class="btn" title="Projekt-JSON laden">Laden</button>
+        <button type="button" id="tb-save" class="btn" title="${state.fileSettings?.saveScope === 'active_window' ? 'Nur aktuell aktives Fenster als JSON speichern (änderbar in Einstellungen)' : 'Gesamtes Projekt (alle Fenster &amp; Animationen) als JSON speichern'}">Speichern</button>
+        <button type="button" id="tb-load" class="btn" title="Projekt- oder Fenster-JSON laden">Laden</button>
 
         <div class="topbar-divider"></div>
 
@@ -109,17 +109,22 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
     topbarEl.querySelector('#tb-save')?.addEventListener('click', async () => {
       const s = store.getState();
       try {
-        const json = s.exportProjectJSON();
+        const json = await s.exportProjectJSON();
         const blob = new Blob([json], { type: 'application/json' });
+        const isWinOnly = s.fileSettings?.saveScope === 'active_window';
+        const activeWin = s.getActiveWindow();
+        const safeWinTitle = (activeWin?.title || 'Fenster').replace(/[^\w\-äöüÄÖÜß]/g, '_');
         const res = await saveBlobWithSettings(blob, {
           kind: 'save',
           fileSettings: s.fileSettings,
+          overrideFileName: isWinOnly ? `${safeWinTitle}.aap.json` : null,
           extension: '.aap.json',
           mimeType: 'application/json',
-          description: 'AAPimation-Projekt (.aap.json)'
+          description: isWinOnly ? 'AAPimation-Fenster (.aap.json)' : 'AAPimation-Projekt (.aap.json)'
         });
         if (!res.cancelled) {
-          s.showToast(`Gespeichert: ${res.location}`, 'success');
+          const scopeLabel = isWinOnly ? `Aktives Fenster („${activeWin?.title || 'Fenster'}“)` : 'Gesamtes Projekt';
+          s.showToast(`${scopeLabel} gespeichert: ${res.location}`, 'success');
         }
       } catch (err) {
         s.showToast(`Speicherfehler: ${err.message}`, 'error');
@@ -287,6 +292,20 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
 
           <div class="path-group">
             <div class="path-group-title">💾 Projekt speichern (.aap.json)</div>
+            <div class="control-row">
+              <span class="control-label">Speicherumfang</span>
+              <select id="fs-save-scope" class="select-input" style="flex:1;">
+                <option value="project" ${fs.saveScope !== 'active_window' ? 'selected' : ''}>Gesamtes Projekt (alle Fenster &amp; Animationen)</option>
+                <option value="active_window" ${fs.saveScope === 'active_window' ? 'selected' : ''}>Nur aktuell aktives Fenster speichern</option>
+              </select>
+            </div>
+            <p class="tool-options-hint" style="margin:0 0 4px;">
+              ${
+                fs.saveScope === 'active_window'
+                  ? 'Speichert ausschließlich den aktuell geöffneten Tab (Model-, Zeichen- oder Animations-Fenster).'
+                  : 'Standard: Speichert dein komplettes Projekt inkl. aller Model-, Zeichen- & Animations-Fenster, Unterszenen, Kameras, Keyframes & Assets.'
+              }
+            </p>
             <div class="control-row">
               <span class="control-label">Speicherpfad</span>
               <div class="path-input-row">
@@ -480,6 +499,11 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
       });
 
       // File path settings bindings
+      modalDialogEl.querySelector('#fs-save-scope')?.addEventListener('change', (e) => {
+        const val = e.target.value === 'active_window' ? 'active_window' : 'project';
+        store.getState().setFileSettings({ saveScope: val });
+        renderModal(store.getState());
+      });
       modalDialogEl.querySelector('#fs-save-path')?.addEventListener('input', (e) => {
         store.getState().setFileSettings({ savePath: e.target.value });
       });
@@ -757,7 +781,7 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
     if (!file) return;
     try {
       const text = await file.text();
-      store.getState().importProjectJSON(text);
+      await store.getState().importProjectJSON(text);
     } catch (err) {
       store.getState().showToast(`Ladefehler: ${err.message}`, 'error');
     }
@@ -776,7 +800,7 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
   function sync(state) {
     const activeWin = state.getActiveWindow();
     const targetMw = getTargetModelWindow(state);
-    const barSig = `${state.activeWindowId}|${activeWin?.kind}|${state.selectedId}|${state.objects.length}|${state.past.length}|${state.future.length}|${targetMw.objects.length}|${state.fileSettings?.exportFormat || 'glb'}`;
+    const barSig = `${state.activeWindowId}|${activeWin?.kind}|${state.selectedId}|${state.objects.length}|${state.past.length}|${state.future.length}|${targetMw.objects.length}|${state.fileSettings?.exportFormat || 'glb'}|${state.fileSettings?.saveScope || 'project'}`;
     if (barSig !== prevBarSig) {
       prevBarSig = barSig;
       renderTopBar(state);

@@ -28,6 +28,7 @@ export const DEFAULT_FILE_SETTINGS = {
   saveFileName: 'AAPimation_Projekt.aap.json',
   saveDirName: '',
   askOnSave: false,
+  saveScope: 'project', // 'project' (entire project) | 'active_window' (only active window)
   exportPath: '',
   exportFileName: 'AAPimation_Szene.glb',
   exportDirName: '',
@@ -287,7 +288,7 @@ export function buildStarterObjects() {
   });
 
   push('utility_pole', {
-    name: 'Jap. Strommast',
+    name: 'Strommast',
     position: [2.4, 0, 1.1],
     rotation: [0, -0.35, 0],
     params: { height: 6.2, armWidth: 1.9, hasTransformer: 1 },
@@ -686,7 +687,13 @@ export const store = createStore((set, get) => ({
       paintTarget: 'bubble',
       title: bubbleCount === 0 ? 'Texturblase' : `Texturblase ${bubbleCount + 1}`,
       bubbleName: bubbleCount === 0 ? 'Eigene Textur' : `Eigene Textur ${bubbleCount + 1}`,
-      bubbleTextureDataUrl: null
+      bubbleTextureDataUrl: null,
+      bubblePreviewShape: 'sphere', // 'sphere' | 'cube' | 'plane'
+      bubbleTilePreview: false,
+      bubbleAiPrompt: '',
+      bubbleAiStyle: 30,
+      bubbleAiSeamless: true,
+      bubbleAiOverlay: null // { active, opacity, scale, brightness, blendMode }
     };
 
     const nextWindows = [...syncedWindows];
@@ -1772,38 +1779,305 @@ export const store = createStore((set, get) => ({
     get().showToast('Anime-Straßenecke geladen', 'success');
   },
 
-  exportProjectJSON() {
-    const { objects, lightAzimuth, lightElevation, lightIntensity, ambientIntensity } = get();
-    const customAssets = serializeAssetsForObjects(objects);
+  async exportProjectJSON() {
+    const s = get();
+    const syncedWindows = syncActiveModelWindowInArray(s);
+    const scope = s.fileSettings?.saveScope === 'active_window' ? 'active_window' : 'project';
+
+    const sanitizeWindowForSave = (win) => {
+      const copy = deepClone(win);
+      if (copy.kind === 'model') {
+        copy.past = [];
+        copy.future = [];
+      }
+      return copy;
+    };
+
+    let windowsToSave = [];
+    let savedActiveId = s.activeWindowId;
+    let savedLastModelId = s.lastModelWindowId;
+
+    if (scope === 'active_window') {
+      const activeWin = syncedWindows.find((w) => w.id === s.activeWindowId) || syncedWindows[0];
+      if (activeWin) {
+        const copy = sanitizeWindowForSave(activeWin);
+        // If saving a Paint window linked to a Model object on its own, make it self-contained
+        if (copy.kind === 'paint' && copy.paintTarget === 'object' && !copy.standaloneObject && copy.sourceWindowId && copy.sourceObjectId) {
+          const linkedObj = s.getObjectForPaintWindow(activeWin);
+          if (linkedObj) {
+            copy.standaloneObject = deepClone(linkedObj);
+            copy.sourceWindowId = null;
+            copy.sourceObjectId = null;
+          }
+        }
+        windowsToSave = [copy];
+        savedActiveId = copy.id;
+        savedLastModelId = copy.kind === 'model' ? copy.id : null;
+      }
+    } else {
+      windowsToSave = syncedWindows.map(sanitizeWindowForSave);
+    }
+
+    // Collect all model/standalone/snapshot objects so custom & imported mesh assets are preserved
+    const allObjectsForAssets = [];
+    const rigAssetIds = new Set();
+
+    for (const w of windowsToSave) {
+      if (w.kind === 'model' && Array.isArray(w.objects)) {
+        for (const o of w.objects) allObjectsForAssets.push(o);
+      } else if (w.kind === 'paint' && w.standaloneObject) {
+        allObjectsForAssets.push(w.standaloneObject);
+      } else if (w.kind === 'animation' && Array.isArray(w.subScenes)) {
+        for (const sc of w.subScenes) {
+          for (const actor of sc.actors || []) {
+            if (actor.sourceKind === 'model_snapshot' && actor.modelSnapshot) {
+              allObjectsForAssets.push(actor.modelSnapshot);
+            } else if (actor.sourceKind === 'rigged' && actor.rigAssetId) {
+              rigAssetIds.add(actor.rigAssetId);
+            }
+          }
+        }
+      }
+    }
+
+    const customAssets = serializeAssetsForObjects(allObjectsForAssets);
+
+    let riggedAssets = {};
+    if (rigAssetIds.size > 0) {
+      const { serializeRiggedAssetsForIds } = await import('./anim/riggedLoader.js');
+      riggedAssets = serializeRiggedAssetsForIds(Array.from(rigAssetIds));
+    }
+
+    // Also include top-level objects/lighting from the primary Model window (if present) for compatibility
+    const primaryModel =
+      windowsToSave.find((w) => w.kind === 'model' && w.id === savedActiveId) ||
+      windowsToSave.find((w) => w.kind === 'model' && w.id === savedLastModelId) ||
+      windowsToSave.find((w) => w.kind === 'model') ||
+      null;
+
     return JSON.stringify(
       {
         app: 'AAPimation',
-        version: 3,
-        lighting: { lightAzimuth, lightElevation, lightIntensity, ambientIntensity },
-        objects,
-        customAssets
+        version: 4,
+        saveScope: scope,
+        activeWindowId: savedActiveId,
+        lastModelWindowId: savedLastModelId,
+        windows: windowsToSave,
+        lighting: primaryModel
+          ? {
+              lightAzimuth: primaryModel.lightAzimuth ?? 42,
+              lightElevation: primaryModel.lightElevation ?? 54,
+              lightIntensity: primaryModel.lightIntensity ?? 1.35,
+              ambientIntensity: primaryModel.ambientIntensity ?? 0.55
+            }
+          : {
+              lightAzimuth: s.lightAzimuth,
+              lightElevation: s.lightElevation,
+              lightIntensity: s.lightIntensity,
+              ambientIntensity: s.ambientIntensity
+            },
+        objects: primaryModel ? primaryModel.objects : [],
+        customAssets,
+        riggedAssets
       },
       null,
       2
     );
   },
 
-  importProjectJSON(raw) {
+  async importProjectJSON(raw) {
     const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.objects)) {
+    const hasWindows = parsed && Array.isArray(parsed.windows) && parsed.windows.length > 0;
+    const hasLegacyObjects = parsed && Array.isArray(parsed.objects);
+
+    if (!hasWindows && !hasLegacyObjects) {
       throw new Error('Ungültiges AAPimation-Projektformat');
     }
+
     if (parsed.customAssets) {
       deserializeAssets(parsed.customAssets);
     }
-    get().pushHistory();
-    set({
-      objects: parsed.objects,
-      selectedId: parsed.objects[0]?.id || null,
+    if (parsed.riggedAssets && Object.keys(parsed.riggedAssets).length > 0) {
+      const { deserializeRiggedAssets } = await import('./anim/riggedLoader.js');
+      deserializeRiggedAssets(parsed.riggedAssets);
+    }
+
+    const normalizeWindow = (win) => {
+      const w = deepClone(win);
+      if (w.kind === 'model') {
+        w.objects = Array.isArray(w.objects) ? w.objects : [];
+        w.selectedId = w.selectedId || w.objects[0]?.id || null;
+        w.past = [];
+        w.future = [];
+        w.lightAzimuth = w.lightAzimuth ?? 42;
+        w.lightElevation = w.lightElevation ?? 54;
+        w.lightIntensity = w.lightIntensity ?? 1.35;
+        w.ambientIntensity = w.ambientIntensity ?? 0.55;
+      } else if (w.kind === 'paint' && w.paintTarget === 'bubble') {
+        w.bubblePreviewShape = ['sphere', 'cube', 'plane'].includes(w.bubblePreviewShape)
+          ? w.bubblePreviewShape
+          : 'sphere';
+        w.bubbleTilePreview = Boolean(w.bubbleTilePreview);
+        w.bubbleAiPrompt = typeof w.bubbleAiPrompt === 'string' ? w.bubbleAiPrompt : '';
+        w.bubbleAiStyle = typeof w.bubbleAiStyle === 'number' ? w.bubbleAiStyle : 30;
+        w.bubbleAiSeamless = w.bubbleAiSeamless !== false;
+        w.bubbleAiOverlay = null;
+      } else if (w.kind === 'animation') {
+        w.subScenes = Array.isArray(w.subScenes) && w.subScenes.length > 0 ? w.subScenes : [createSubScene('Szene 1')];
+        for (const sc of w.subScenes) {
+          if (!sc.globalLight) {
+            sc.globalLight = { enabled: true, azimuth: 42, elevation: 52, intensity: 1.25, ambient: 0.45, color: '#fff8ee' };
+          } else if (sc.globalLight.enabled === undefined) {
+            sc.globalLight.enabled = true;
+          }
+          if (!Array.isArray(sc.cameras) || sc.cameras.length === 0) {
+            sc.cameras = [createAnimCamera('Hauptkamera', true)];
+          }
+          for (const c of sc.cameras) {
+            if (!c.captureMode) c.captureMode = 'video';
+          }
+          if (!sc.timeline) {
+            sc.timeline = { fps: 24, durationFrames: 120, currentFrame: 0, loop: true, cameraCuts: [], keyframes: {} };
+          }
+          if (!sc.timeline.keyframes) sc.timeline.keyframes = {};
+        }
+        w.activeSubSceneId = w.subScenes.some((sc) => sc.id === w.activeSubSceneId)
+          ? w.activeSubSceneId
+          : w.subScenes[0].id;
+        w.viewSource = w.viewSource || 'view';
+        w.toolMode = w.toolMode || 'object';
+        w.gizmoMode = w.gizmoMode || 'translate';
+        w.rightTab = w.rightTab || 'inspector';
+      }
+      return w;
+    };
+
+    // Legacy v1-v3 project file (Model objects only)
+    if (!hasWindows) {
+      get().pushHistory();
+      set((s) => ({
+        objects: parsed.objects,
+        selectedId: parsed.objects[0]?.id || null,
+        fuseSelectedIds: [],
+        ...(parsed.lighting || {}),
+        modalOp: null,
+        assetRevision: (s.assetRevision || 0) + 1
+      }));
+      get().showToast(`Projekt geladen (${parsed.objects.length} Objekte)`, 'success');
+      return;
+    }
+
+    const loadedWindows = parsed.windows.map(normalizeWindow);
+    const isSingleWindowSave = parsed.saveScope === 'active_window' && loadedWindows.length === 1;
+
+    if (isSingleWindowSave) {
+      const s = get();
+      const syncedWindows = syncActiveModelWindowInArray(s);
+      const single = loadedWindows[0];
+      const curActive = syncedWindows.find((w) => w.id === s.activeWindowId);
+
+      // If single saved window is a Model window and user is currently on a Model window, load into it (with Undo!)
+      if (single.kind === 'model' && curActive?.kind === 'model') {
+        get().pushHistory();
+        set({
+          objects: single.objects,
+          selectedId: single.selectedId,
+          fuseSelectedIds: [],
+          lightAzimuth: single.lightAzimuth,
+          lightElevation: single.lightElevation,
+          lightIntensity: single.lightIntensity,
+          ambientIntensity: single.ambientIntensity,
+          modalOp: null,
+          assetRevision: (s.assetRevision || 0) + 1
+        });
+        get().showToast(`Model-Fenster „${single.title || 'Model'}“ geladen (${single.objects.length} Objekte)`, 'success');
+        return;
+      }
+
+      // Otherwise open the saved single window as a fresh tab alongside existing windows and switch to it
+      single.id = nextWindowId(single.kind === 'animation' ? 'win_anim' : single.kind === 'paint' ? 'win_paint' : 'win_model');
+      const curIdx = syncedWindows.findIndex((w) => w.id === s.activeWindowId);
+      const insertAt = curIdx >= 0 ? curIdx + 1 : syncedWindows.length;
+      const nextWindows = [...syncedWindows];
+      nextWindows.splice(insertAt, 0, single);
+
+      const patch = {
+        windows: nextWindows,
+        activeWindowId: single.id,
+        modalOp: null,
+        fuseSelectedIds: [],
+        animPlaying: false,
+        assetRevision: (s.assetRevision || 0) + 1
+      };
+      if (single.kind === 'model') {
+        patch.lastModelWindowId = single.id;
+        patch.objects = single.objects;
+        patch.selectedId = single.selectedId;
+        patch.past = [];
+        patch.future = [];
+        patch.lightAzimuth = single.lightAzimuth;
+        patch.lightElevation = single.lightElevation;
+        patch.lightIntensity = single.lightIntensity;
+        patch.ambientIntensity = single.ambientIntensity;
+      }
+      set(patch);
+      get().showToast(`Fenster „${single.title || single.kind}“ geladen`, 'success');
+      return;
+    }
+
+    // Full Project load: restore all windows (Model, Paint, Animation)
+    // Guarantee at least one Model window exists
+    if (!loadedWindows.some((w) => w.kind === 'model')) {
+      loadedWindows.unshift({
+        id: nextWindowId('win_model'),
+        kind: 'model',
+        title: 'Model',
+        objects: [],
+        selectedId: null,
+        past: [],
+        future: [],
+        lightAzimuth: 42,
+        lightElevation: 54,
+        lightIntensity: 1.35,
+        ambientIntensity: 0.55
+      });
+    }
+
+    const nextActiveId = loadedWindows.some((w) => w.id === parsed.activeWindowId)
+      ? parsed.activeWindowId
+      : loadedWindows[0].id;
+    const nextLastModel =
+      loadedWindows.find((w) => w.kind === 'model' && w.id === nextActiveId) ||
+      loadedWindows.find((w) => w.kind === 'model' && w.id === parsed.lastModelWindowId) ||
+      loadedWindows.find((w) => w.kind === 'model');
+
+    set((s) => ({
+      windows: loadedWindows,
+      activeWindowId: nextActiveId,
+      lastModelWindowId: nextLastModel.id,
+      objects: nextLastModel.objects,
+      selectedId: nextLastModel.selectedId,
+      past: [],
+      future: [],
+      lightAzimuth: nextLastModel.lightAzimuth,
+      lightElevation: nextLastModel.lightElevation,
+      lightIntensity: nextLastModel.lightIntensity,
+      ambientIntensity: nextLastModel.ambientIntensity,
       fuseSelectedIds: [],
-      ...(parsed.lighting || {}),
-      modalOp: null
-    });
-    get().showToast(`Projekt geladen (${parsed.objects.length} Objekte)`, 'success');
+      modalOp: null,
+      animPlaying: false,
+      assetRevision: (s.assetRevision || 0) + 1
+    }));
+
+    const counts = {
+      model: loadedWindows.filter((w) => w.kind === 'model').length,
+      paint: loadedWindows.filter((w) => w.kind === 'paint').length,
+      animation: loadedWindows.filter((w) => w.kind === 'animation').length
+    };
+    const parts = [];
+    if (counts.model) parts.push(`${counts.model} Model`);
+    if (counts.paint) parts.push(`${counts.paint} Zeichnen`);
+    if (counts.animation) parts.push(`${counts.animation} Animation`);
+    get().showToast(`Gesamtes Projekt geladen (${parts.join(', ')})`, 'success');
   }
 }));

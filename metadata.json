@@ -1,5 +1,6 @@
 {
   "name": "AAPimation — Mini-Blender für Anime-Umgebungen",
   "description": "Web-based 3D modeling and texture painting studio for anime environments built with Three.js.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

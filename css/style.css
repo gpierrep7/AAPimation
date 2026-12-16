@@ -2649,4 +2649,226 @@ body {
   cursor: default;
 }
 
+/* ============================================================================
+   TEXTURE BUBBLE 2.0 — PREVIEW SHAPE HUD & AI TEXTURE GENERATOR
+   ============================================================================ */
+#paint-hud-top {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
 
+#paint-hud-top .tool-mode-banner {
+  align-self: flex-start;
+}
+
+.paint-hud-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  pointer-events: none;
+}
+
+.bubble-shape-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+  background: rgba(15, 18, 25, 0.88);
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+
+.bubble-shape-pills .hud-pill {
+  border: 1px solid transparent;
+}
+
+.bubble-shape-pills .hud-pill.active {
+  background: var(--teal-dim);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #e0f2fe;
+}
+
+.bubble-shape-pills #paint-bubble-tile-btn {
+  margin-left: 2px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+}
+
+.bubble-shape-pills #paint-bubble-tile-btn.active {
+  background: var(--accent-dim);
+  border-color: rgba(229, 169, 60, 0.78);
+  color: #fef3c7;
+}
+
+.ai-tex-card {
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(56, 189, 248, 0.055);
+}
+
+.ai-style-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  padding: 1px 6px;
+  border-radius: 5px;
+  letter-spacing: 0.01em;
+}
+
+.ai-tex-prompt {
+  width: 100%;
+  min-height: 48px;
+  resize: vertical;
+  line-height: 1.38;
+  padding: 6px 8px;
+  box-sizing: border-box;
+}
+
+.ai-style-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  padding: 0 2px;
+}
+
+.ai-tex-error {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(251, 113, 133, 0.55);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fecdd3;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.ai-overlay-box {
+  margin-top: 9px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(229, 169, 60, 0.42);
+  background: rgba(12, 16, 24, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ai-overlay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fde68a;
+  margin-bottom: 2px;
+}
+
+/* ============================================================================
+   UNIVERSAL COLLAPSIBLE SIDEBAR SECTIONS
+   ============================================================================ */
+.collapsible-header {
+  cursor: pointer;
+  user-select: none;
+  border-radius: 5px;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.section-label.collapsible-header {
+  padding: 3px 4px;
+  margin-left: -2px;
+  margin-right: -2px;
+}
+
+.section-label.collapsible-header:hover,
+.inspector-section-title.collapsible-header:hover,
+.anim-outliner-group-title.collapsible-header:hover,
+.outliner-panel > .panel-header.collapsible-header:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.inspector-section-title.collapsible-header {
+  padding: 2px 4px 5px 3px;
+  margin-left: -3px;
+  margin-right: -3px;
+}
+
+.outliner-panel > .panel-header.collapsible-header {
+  padding: 2px 4px;
+  margin-left: -4px;
+  margin-right: -4px;
+}
+
+.anim-outliner-group-title.collapsible-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px;
+}
+
+.collapsible-title-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.collapse-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.16s ease, color 0.14s ease;
+}
+
+.collapsible-header:hover .collapse-chevron {
+  color: var(--accent);
+}
+
+.collapsible-header.is-collapsed .collapse-chevron {
+  transform: rotate(-90deg);
+}
+
+.collapsible-body-hidden {
+  display: none !important;
+}
+
+.section-label.collapsible-header.is-collapsed {
+  margin-bottom: 0;
+}
+
+.inspector-section.is-collapsed {
+  padding-bottom: 6px;
+}
+
+.inspector-section-title.collapsible-header.is-collapsed {
+  margin-bottom: 0;
+  padding-bottom: 2px;
+  border-bottom-color: transparent;
+}
+
+.outliner-panel.is-collapsed {
+  height: auto;
+  min-height: 0;
+  flex-shrink: 0;
+  padding-bottom: 8px;
+}
+
+.outliner-panel.is-collapsed > .panel-header {
+  margin-bottom: 0;
+}

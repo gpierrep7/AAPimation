@@ -6,6 +6,7 @@ import { initWindowTabBar } from './ui/WindowTabBar.js';
 import { initLeftToolbar } from './ui/LeftToolbar.js';
 import { initRightSidebar } from './ui/RightSidebar.js';
 import { initPaintUI } from './ui/PaintUI.js';
+import { initCollapsibleSections } from './ui/collapsibleSections.js';
 import { importModelFile } from './import/modelImporter.js';
 import { exportSceneObjects } from './export/modelExporter.js';
 import { restoreSavedDirectoryNames } from './export/fileIO.js';
@@ -320,6 +321,7 @@ function boot() {
     paintToolBanner,
     triggerTextureUpload
   );
+  initCollapsibleSections([leftToolbarEl, outlinerEl, inspectorEl]);
 
   // Camera view pills (Model)
   document.querySelectorAll('#camera-view-pills [data-view]').forEach((btn) => {

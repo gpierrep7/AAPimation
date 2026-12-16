@@ -13,6 +13,7 @@ const ICONS = {
   chair: '<path d="M7 4v9h10M7 13v7M17 13v7M7 8h8"/>',
   tree: '<path d="M12 21v-7"/><circle cx="12" cy="9" r="5"/><circle cx="8" cy="11" r="3"/><circle cx="16" cy="11" r="3"/>',
   utility_pole: '<path d="M12 3v18M6 7h12M7 11h10M9 7l3 3 3-3"/>',
+  streetlamp: '<path d="M9 21h6M12 21V6a3 3 0 0 1 3-3h3"/><path d="M15 6h5l-1 3h-3l-1-3z"/><path d="M16.5 11.5v1M18.5 11.5v1"/>',
   rock: '<path d="M4 17l3-9 5-3 6 4 2 8H4z"/>'
 };
 
@@ -28,7 +29,7 @@ export function initLeftToolbar(container, onTriggerImport) {
   function render() {
     const state = store.getState();
     const prims = TEMPLATE_CATALOG.filter((t) => !t.hideFromPalette && t.category === 'Grundformen');
-    const anime = TEMPLATE_CATALOG.filter((t) => !t.hideFromPalette && t.category === 'Anime-Umgebung');
+    const prefabs = TEMPLATE_CATALOG.filter((t) => !t.hideFromPalette && t.category === 'Vorfertigungen');
     const selectedObj = state.objects.find((o) => o.id === state.selectedId) || null;
     const byId = new Map(state.objects.map((o) => [o.id, o]));
     const fuseObjs = state.fuseSelectedIds.map((id) => byId.get(id)).filter(Boolean);
@@ -160,9 +161,9 @@ export function initLeftToolbar(container, onTriggerImport) {
       </div>
 
       <div>
-        <div class="section-label"><span>Anime-Umgebung</span><span>+</span></div>
+        <div class="section-label"><span>Vorfertigungen</span><span>+</span></div>
         <div class="template-grid">
-          ${anime
+          ${prefabs
             .map(
               (t) => `
             <button type="button" class="template-btn" data-add="${t.type}" title="${t.label} hinzufügen">

@@ -301,6 +301,112 @@ function buildUtilityPole(params, bevelSize) {
   return { primaryGeo: mergeParts(primary), accentGeo: mergeParts(accent) };
 }
 
+function buildStreetLamp(params, bevelSize, bevelSegs) {
+  const height = Math.max(1.8, Number(params.height ?? 4.4));
+  const armLen = Math.max(0.35, Number(params.armLength ?? 1.05));
+  const lampStyle = Math.round(params.lampStyle ?? 1) === 2 ? 2 : 1;
+
+  const primary = [];
+  const accent = [];
+
+  // Stepped base plinth resting on Y = 0
+  const baseFlange = new THREE.CylinderGeometry(0.17, 0.22, 0.14, 16);
+  baseFlange.translate(0, 0.07, 0);
+  primary.push(baseFlange);
+
+  const basePedestal = new THREE.CylinderGeometry(0.125, 0.16, 0.36, 16);
+  basePedestal.translate(0, 0.32, 0);
+  primary.push(basePedestal);
+
+  const collarRing = new THREE.CylinderGeometry(0.14, 0.14, 0.07, 16);
+  collarRing.translate(0, 0.52, 0);
+  primary.push(collarRing);
+
+  // Main tapered steel pole
+  const poleStart = 0.54;
+  const poleH = Math.max(1.0, height - poleStart);
+  const pole = new THREE.CylinderGeometry(0.058, 0.095, poleH, 18);
+  pole.translate(0, poleStart + poleH / 2, 0);
+  primary.push(pole);
+
+  if (lampStyle === 2) {
+    // Classic park / old-town lantern on top of pole
+    const neck = new THREE.CylinderGeometry(0.11, 0.07, 0.12, 12);
+    neck.translate(0, height + 0.05, 0);
+    primary.push(neck);
+
+    const basePlate = new THREE.CylinderGeometry(0.22, 0.17, 0.07, 6);
+    basePlate.translate(0, height + 0.14, 0);
+    primary.push(basePlate);
+
+    // Glowing lantern glass core (accent)
+    const glass = new THREE.CylinderGeometry(0.185, 0.14, 0.44, 6);
+    glass.translate(0, height + 0.39, 0);
+    accent.push(glass);
+
+    // 4 lantern frame struts around glass
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2 + Math.PI / 4;
+      const strut = createBeveledBox(0.028, 0.48, 0.028, 0, 1, true);
+      strut.rotateZ(-0.1);
+      strut.rotateY(ang);
+      strut.translate(Math.cos(ang) * 0.165, height + 0.39, -Math.sin(ang) * 0.165);
+      primary.push(strut);
+    }
+
+    // Peaked hexagonal lantern roof + top finial
+    const roof = new THREE.CylinderGeometry(0.035, 0.29, 0.22, 6);
+    roof.translate(0, height + 0.71, 0);
+    primary.push(roof);
+
+    const finial = new THREE.SphereGeometry(0.052, 12, 10);
+    finial.translate(0, height + 0.85, 0);
+    primary.push(finial);
+  } else {
+    // Modern streetlamp with angled outreach arm & streamlined lamp head
+    const topCap = new THREE.CylinderGeometry(0.072, 0.068, 0.11, 14);
+    topCap.translate(0, height + 0.02, 0);
+    primary.push(topCap);
+
+    // Angled riser section of arm
+    const riseZ = armLen * 0.48;
+    const riseY = 0.28;
+    const diagLen = Math.hypot(riseZ, riseY);
+    const diagAng = Math.atan2(riseY, riseZ);
+    const riser = createBeveledBox(0.068, 0.068, diagLen, bevelSize * 0.25, 1, true);
+    riser.rotateX(-diagAng);
+    riser.translate(0, height - 0.06 + riseY * 0.5, riseZ * 0.5);
+    primary.push(riser);
+
+    // Horizontal outreach section of arm
+    const horizLen = Math.max(0.2, armLen - riseZ + 0.06);
+    const armY = height - 0.06 + riseY;
+    primary.push(
+      makeTranslatedBox(0.068, 0.068, horizLen, 0, armY, riseZ + horizLen * 0.5 - 0.04, bevelSize * 0.25, 1)
+    );
+
+    // Diagonal brace under the arm
+    const braceZ = Math.min(0.46, armLen * 0.45);
+    const braceY = 0.46;
+    const braceLen = Math.hypot(braceZ, braceY);
+    const braceAng = Math.atan2(braceY, braceZ);
+    const brace = createBeveledBox(0.034, 0.034, braceLen, 0, 1, true);
+    brace.rotateX(-braceAng);
+    brace.translate(0, height - 0.36 + braceY * 0.35, braceZ * 0.52);
+    primary.push(brace);
+
+    // Streamlined lamp head housing (primary)
+    const headZ = armLen + 0.14;
+    primary.push(makeTranslatedBox(0.32, 0.1, 0.54, 0, armY - 0.01, headZ, Math.max(0.015, bevelSize * 0.5), bevelSegs));
+    primary.push(makeTranslatedBox(0.22, 0.055, 0.4, 0, armY + 0.06, headZ - 0.03, Math.max(0.01, bevelSize * 0.3), 1));
+
+    // Glowing diffuser lens tucked underneath the lamp head (accent)
+    accent.push(makeTranslatedBox(0.25, 0.065, 0.42, 0, armY - 0.075, headZ + 0.01, Math.max(0.01, bevelSize * 0.3), 1));
+  }
+
+  return { primaryGeo: mergeParts(primary), accentGeo: mergeParts(accent) };
+}
+
 function buildRock(params) {
   const radius = Number(params.radius ?? 1.0);
   const detail = Math.max(1, Math.min(3, Math.round(params.detail ?? 1)));
@@ -483,6 +589,9 @@ export function buildObjectGeometries(obj) {
         break;
       case 'utility_pole':
         result = buildUtilityPole(params, bevelSize);
+        break;
+      case 'streetlamp':
+        result = buildStreetLamp(params, bevelSize, bevelSegs);
         break;
       case 'rock':
         result = buildRock(params);

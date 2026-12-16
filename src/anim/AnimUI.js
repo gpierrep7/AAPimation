@@ -617,11 +617,13 @@ export function initAnimUI(els, callbacks) {
                     <button type="button" id="anim-btn-pose-mode" class="banner-btn">${win.toolMode === 'pose' ? 'Pose aktiv' : 'Pose-Modus'}</button>
                   </div>
 
-                  <div class="section-label"><span>Optionale Start-Posen</span></div>
-                  <div class="pose-chip-grid">
-                    ${STARTER_POSES.map(
-                      (p) => `<button type="button" class="pose-chip" data-starter-pose="${p.id}">${escapeHtml(p.name)}</button>`
-                    ).join('')}
+                  <div>
+                    <div class="section-label"><span>Optionale Start-Posen</span></div>
+                    <div class="pose-chip-grid">
+                      ${STARTER_POSES.map(
+                        (p) => `<button type="button" class="pose-chip" data-starter-pose="${p.id}">${escapeHtml(p.name)}</button>`
+                      ).join('')}
+                    </div>
                   </div>
 
                   ${
@@ -815,7 +817,7 @@ export function initAnimUI(els, callbacks) {
 
         selectedBlock = `
           <div class="inspector-section">
-            <div class="inspector-section-title">
+            <div class="inspector-section-title" data-collapse-key="anim-selected-cam">
               <span>${isPhoto ? '📷' : '🎥'} ${escapeHtml(cam.name)}</span>
               <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary">◆ Keyframe</button>
             </div>

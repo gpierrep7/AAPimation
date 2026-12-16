@@ -170,7 +170,13 @@ export class PaintViewport3D {
       textPreview: null, // { px, tileRect }
 
       // Interactive live sticker placement
-      activeSticker: null // { px, tileRect }
+      activeSticker: null, // { px, tileRect }
+
+      // Texture Bubble preview & non-destructive AI overlay layer
+      isBubble: win.paintTarget === 'bubble',
+      bubbleShape: win.bubblePreviewShape || 'sphere',
+      bubbleTilePreview: Boolean(win.bubbleTilePreview),
+      pendingAiLayer: null // { img, dataUrl, opacity, scale, brightness, blendMode }
     };
     this.sessions.set(win.id, session);
     return session;
@@ -250,6 +256,10 @@ export class PaintViewport3D {
 
       const win = state.getActiveWindow();
       const session = this._getOrCreateSession(win);
+      // Auto-bake live AI overlay on first paint action so user can immediately paint over it
+      if (state.paintNavMode === 'paint' && state.paintTool !== 'eyedropper' && session.pendingAiLayer) {
+        this.bakePendingAiOverlay(true);
+      }
       const px = this._uvToPx(hit.uv);
       const tileRect = this._getAtlasTileRect(px.x, px.y, session.isAtlas);
       this.shiftHeld = e.shiftKey;
@@ -690,9 +700,11 @@ export class PaintViewport3D {
   }
 
   _uvToPx(uv) {
+    const u = uv.x > 1 || uv.x < 0 ? ((uv.x % 1) + 1) % 1 : uv.x;
+    const v = uv.y > 1 || uv.y < 0 ? ((uv.y % 1) + 1) % 1 : uv.y;
     return {
-      x: uv.x * TEX_SIZE,
-      y: (1 - uv.y) * TEX_SIZE
+      x: u * TEX_SIZE,
+      y: (1 - v) * TEX_SIZE
     };
   }
 
@@ -1046,7 +1058,128 @@ export class PaintViewport3D {
     pCtx.restore();
   }
 
-  // --- DISPLAY COMPOSITOR (Non-destructive Mask Dimming + Live Overlays) ---
+  // --- NON-DESTRUCTIVE AI TEXTURE OVERLAY LAYER ---
+  _drawPendingAiLayerToCtx(targetCtx, layer, session) {
+    if (!layer || !layer.img) return;
+    const scale = Math.max(0.5, Math.min(4, Number(layer.scale) || 1));
+    const opacity = Math.max(0, Math.min(1, Number(layer.opacity ?? 1)));
+    const brightness = Math.max(0.5, Math.min(1.5, Number(layer.brightness ?? 1)));
+    const blendMode = layer.blendMode || 'source-over';
+    if (opacity <= 0.001) return;
+
+    const tileSize = TEX_SIZE / scale;
+
+    const drawTiled = (ctx) => {
+      ctx.save();
+      ctx.filter = Math.abs(brightness - 1) > 0.01 ? `brightness(${Math.round(brightness * 100)}%)` : 'none';
+      const cols = Math.ceil(TEX_SIZE / tileSize) + 1;
+      const rows = Math.ceil(TEX_SIZE / tileSize) + 1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.drawImage(layer.img, c * tileSize, r * tileSize, tileSize, tileSize);
+        }
+      }
+      ctx.restore();
+    };
+
+    if (session?.hasMask) {
+      const oCtx = session.overlayCanvas.getContext('2d');
+      oCtx.globalCompositeOperation = 'source-over';
+      oCtx.globalAlpha = 1;
+      oCtx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+      drawTiled(oCtx);
+      oCtx.save();
+      oCtx.globalCompositeOperation = 'destination-in';
+      oCtx.drawImage(session.maskCanvas, 0, 0);
+      oCtx.restore();
+
+      targetCtx.save();
+      targetCtx.globalAlpha = opacity;
+      targetCtx.globalCompositeOperation = blendMode;
+      targetCtx.drawImage(session.overlayCanvas, 0, 0);
+      targetCtx.restore();
+    } else {
+      targetCtx.save();
+      targetCtx.globalAlpha = opacity;
+      targetCtx.globalCompositeOperation = blendMode;
+      drawTiled(targetCtx);
+      targetCtx.restore();
+    }
+  }
+
+  setPendingAiTexture(dataUrl) {
+    const state = store.getState();
+    const win = state.getActiveWindow();
+    if (!win || win.kind !== 'paint' || !dataUrl) return;
+    const session = this._getOrCreateSession(win);
+
+    const img = new Image();
+    img.onload = () => {
+      const overlayMeta = {
+        active: true,
+        opacity: 1,
+        scale: 1,
+        brightness: 1,
+        blendMode: 'source-over'
+      };
+      session.pendingAiLayer = {
+        img,
+        dataUrl,
+        ...overlayMeta
+      };
+      store.getState().updatePaintWindowMeta(win.id, { bubbleAiOverlay: overlayMeta });
+      this._composeDisplayCanvas(session, store.getState());
+    };
+    img.src = dataUrl;
+  }
+
+  updatePendingAiOverlay(patch) {
+    const state = store.getState();
+    const win = state.getActiveWindow();
+    if (!win || win.kind !== 'paint') return;
+    const session = this._getOrCreateSession(win);
+    if (!session.pendingAiLayer) return;
+
+    Object.assign(session.pendingAiLayer, patch);
+    this._composeDisplayCanvas(session, state);
+  }
+
+  bakePendingAiOverlay(silent = false) {
+    const state = store.getState();
+    const win = state.getActiveWindow();
+    if (!win || win.kind !== 'paint') return false;
+    const session = this._getOrCreateSession(win);
+    if (!session.pendingAiLayer) return false;
+
+    const layer = session.pendingAiLayer;
+    this._pushPaintUndo(session);
+    const pCtx = session.paintCanvas.getContext('2d');
+    this._drawPendingAiLayerToCtx(pCtx, layer, session);
+
+    session.pendingAiLayer = null;
+    state.updatePaintWindowMeta(win.id, { bubbleAiOverlay: null });
+    this._syncTextureAndStore(win, session, null);
+
+    if (!silent) {
+      state.showToast('KI-Textur eingebacken — du kannst sie jetzt frei übermalen', 'success');
+    }
+    return true;
+  }
+
+  discardPendingAiOverlay() {
+    const state = store.getState();
+    const win = state.getActiveWindow();
+    if (!win || win.kind !== 'paint') return;
+    const session = this._getOrCreateSession(win);
+    if (!session.pendingAiLayer) return;
+
+    session.pendingAiLayer = null;
+    state.updatePaintWindowMeta(win.id, { bubbleAiOverlay: null });
+    this._composeDisplayCanvas(session, state);
+    state.showToast('KI-Ebene verworfen', 'info');
+  }
+
+  // --- DISPLAY COMPOSITOR (Non-destructive AI Overlay + Mask Dimming + Live Overlays) ---
   _composeDisplayCanvas(session, state) {
     const dCtx = session.displayCanvas.getContext('2d');
     dCtx.globalCompositeOperation = 'source-over';
@@ -1055,6 +1188,11 @@ export class PaintViewport3D {
 
     // 1. Clean paint texture
     dCtx.drawImage(session.paintCanvas, 0, 0);
+
+    // 1b. Non-destructive adjustable AI generated texture layer (if active)
+    if (session.pendingAiLayer) {
+      this._drawPendingAiLayerToCtx(dCtx, session.pendingAiLayer, session);
+    }
 
     // 2. Live tool previews (clipped to mask if active!)
     const hasLiveContent =
@@ -1347,6 +1485,31 @@ export class PaintViewport3D {
   _dabStroke(session, uvA, uvB, state, tileRect) {
     const a = this._uvToPx(uvA);
     const b = this._uvToPx(uvB);
+    const wrapSeamless = Boolean(session.isBubble && !session.isAtlas);
+
+    // Shortest wrapped path when dragging across a 2x2 tile boundary
+    if (wrapSeamless) {
+      if (b.x - a.x > TEX_SIZE * 0.5) b.x -= TEX_SIZE;
+      else if (b.x - a.x < -TEX_SIZE * 0.5) b.x += TEX_SIZE;
+      if (b.y - a.y > TEX_SIZE * 0.5) b.y -= TEX_SIZE;
+      else if (b.y - a.y < -TEX_SIZE * 0.5) b.y += TEX_SIZE;
+    }
+
+    const size = Math.max(2, Number(state.paintSize) || 18);
+    const pad = size + 6;
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    const minY = Math.min(a.y, b.y);
+    const maxY = Math.max(a.y, b.y);
+
+    const xOffsets = [0];
+    const yOffsets = [0];
+    if (wrapSeamless) {
+      if (minX < pad) xOffsets.push(TEX_SIZE);
+      if (maxX > TEX_SIZE - pad) xOffsets.push(-TEX_SIZE);
+      if (minY < pad) yOffsets.push(TEX_SIZE);
+      if (maxY > TEX_SIZE - pad) yOffsets.push(-TEX_SIZE);
+    }
 
     if (state.paintTool === 'eraser') {
       const sCtx = session.strokeCanvas.getContext('2d');
@@ -1354,7 +1517,6 @@ export class PaintViewport3D {
       sCtx.globalAlpha = 1;
       sCtx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
 
-      const size = Math.max(2, Number(state.paintSize) || 18);
       const opacity = Math.max(0.05, Math.min(1, Number(state.paintOpacity) || 1));
       const rad = size * 0.5;
 
@@ -1378,7 +1540,11 @@ export class PaintViewport3D {
         sCtx.rect(tileRect.x, tileRect.y, tileRect.w, tileRect.h);
         sCtx.clip();
       }
-      stampEraseMask(a.x, a.y, b.x, b.y);
+      for (const ox of xOffsets) {
+        for (const oy of yOffsets) {
+          stampEraseMask(a.x + ox, a.y + oy, b.x + ox, b.y + oy);
+        }
+      }
       if (state.paintSymmetryX) {
         stampEraseMask(this._mirrorPxX(a.x, session.isAtlas), a.y, this._mirrorPxX(b.x, session.isAtlas), b.y);
       }
@@ -1403,7 +1569,11 @@ export class PaintViewport3D {
     }
 
     this._renderMaskedToPaintCanvas(session, tileRect, (ctx) => {
-      this._drawSegment(ctx, a.x, a.y, b.x, b.y, state);
+      for (const ox of xOffsets) {
+        for (const oy of yOffsets) {
+          this._drawSegment(ctx, a.x + ox, a.y + oy, b.x + ox, b.y + oy, state);
+        }
+      }
       if (state.paintSymmetryX) {
         const mx1 = this._mirrorPxX(a.x, session.isAtlas);
         const mx2 = this._mirrorPxX(b.x, session.isAtlas);
@@ -1912,6 +2082,13 @@ export class PaintViewport3D {
     const win = store.getState().getActiveWindow();
     if (!win || win.kind !== 'paint') return null;
     const session = this._getOrCreateSession(win);
+    if (session.pendingAiLayer) {
+      const tmp = makeOffscreenCanvas(TEX_SIZE);
+      const tCtx = tmp.getContext('2d');
+      tCtx.drawImage(session.paintCanvas, 0, 0);
+      this._drawPendingAiLayerToCtx(tCtx, session.pendingAiLayer, session);
+      return tmp.toDataURL('image/png');
+    }
     return session.paintCanvas.toDataURL('image/png');
   }
 
@@ -2074,6 +2251,13 @@ export class PaintViewport3D {
       this.canvasTexture = null;
     }
 
+    if (this._tileGuideLines) {
+      this.targetGroup.remove(this._tileGuideLines);
+      this._tileGuideLines.geometry?.dispose();
+      this._tileGuideLines.material?.dispose();
+      this._tileGuideLines = null;
+    }
+
     const session = this._getOrCreateSession(win);
     const obj = state.getObjectForPaintWindow(win);
 
@@ -2086,14 +2270,46 @@ export class PaintViewport3D {
     let outlineThickness = 0.025;
     let outlineColor = '#0b0c10';
     let outlineEnabled = true;
+    let bubbleShapeChanged = false;
+    let bubbleShape = 'sphere';
+    let bubbleTile2x2 = false;
 
     if (win.paintTarget === 'bubble') {
-      surfaceGeo = new THREE.SphereGeometry(1.55, 64, 48);
-      surfaceGeo.translate(0, 1.65, 0);
+      bubbleShape = ['sphere', 'cube', 'plane'].includes(win.bubblePreviewShape)
+        ? win.bubblePreviewShape
+        : 'sphere';
+      bubbleTile2x2 = bubbleShape === 'plane' && Boolean(win.bubbleTilePreview);
+      bubbleShapeChanged = this.currentWinId === win.id && session.bubbleShape !== bubbleShape;
+
+      session.isBubble = true;
+      session.bubbleShape = bubbleShape;
+      session.bubbleTilePreview = bubbleTile2x2;
+
+      if (bubbleShape === 'cube') {
+        surfaceGeo = new THREE.BoxGeometry(2.35, 2.35, 2.35);
+        surfaceGeo.translate(0, 1.5, 0);
+        outlineThickness = 0.022;
+      } else if (bubbleShape === 'plane') {
+        surfaceGeo = new THREE.PlaneGeometry(3.25, 3.25, 1, 1);
+        surfaceGeo.translate(0, 1.65, 0);
+        if (bubbleTile2x2) {
+          const uvAttr = surfaceGeo.attributes.uv;
+          for (let i = 0; i < uvAttr.count; i++) {
+            uvAttr.setXY(i, uvAttr.getX(i) * 2, uvAttr.getY(i) * 2);
+          }
+          uvAttr.needsUpdate = true;
+        }
+        outlineEnabled = false;
+        shadeOpts = { celEnabled: false, celSmoothness: 1, celContrast: 0.5, roughness: 1.0, doubleSide: true };
+      } else {
+        surfaceGeo = new THREE.SphereGeometry(1.55, 64, 48);
+        surfaceGeo.translate(0, 1.65, 0);
+      }
       session.isAtlas = false;
       session.isMultiPart = false;
       session.partMetaList = [];
     } else if (obj) {
+      session.isBubble = false;
       const built = buildObjectGeometries(obj);
       surfaceGeo = built.primaryGeo;
       accentGeo = built.accentGeo;
@@ -2111,6 +2327,7 @@ export class PaintViewport3D {
       outlineColor = obj.outline?.color || '#0b0c10';
       outlineEnabled = obj.outline?.enabled !== false;
     } else {
+      session.isBubble = false;
       surfaceGeo = new THREE.BoxGeometry(1.5, 1.5, 1.5);
       surfaceGeo.translate(0, 0.75, 0);
       session.isAtlas = false;
@@ -2242,11 +2459,50 @@ export class PaintViewport3D {
       if (accentGeo) accentGeo.dispose();
 
       if (mergedSurface) {
-        const mat = createAnimeToonMaterial('#ffffff', celSteps, shadowStrength, this.canvasTexture, shadeOpts);
+        const mat =
+          win.paintTarget === 'bubble' && bubbleShape === 'plane'
+            ? new THREE.MeshBasicMaterial({
+                map: this.canvasTexture,
+                side: THREE.DoubleSide
+              })
+            : createAnimeToonMaterial('#ffffff', celSteps, shadowStrength, this.canvasTexture, shadeOpts);
         const mesh = new THREE.Mesh(mergedSurface, mat);
         this.targetGroup.add(mesh);
         this.displayMeshes.push(mesh);
         this.paintMeshes.push(mesh);
+
+        // Subtle 2x2 seam crosshair + frame on flat tile preview
+        if (win.paintTarget === 'bubble' && bubbleShape === 'plane') {
+          const half = 1.625;
+          const cy = 1.65;
+          const zOff = 0.008;
+          const pts = [
+            new THREE.Vector3(-half, cy - half, zOff),
+            new THREE.Vector3(half, cy - half, zOff),
+            new THREE.Vector3(half, cy - half, zOff),
+            new THREE.Vector3(half, cy + half, zOff),
+            new THREE.Vector3(half, cy + half, zOff),
+            new THREE.Vector3(-half, cy + half, zOff),
+            new THREE.Vector3(-half, cy + half, zOff),
+            new THREE.Vector3(-half, cy - half, zOff)
+          ];
+          if (bubbleTile2x2) {
+            pts.push(
+              new THREE.Vector3(0, cy - half, zOff),
+              new THREE.Vector3(0, cy + half, zOff),
+              new THREE.Vector3(-half, cy, zOff),
+              new THREE.Vector3(half, cy, zOff)
+            );
+          }
+          const guideGeo = new THREE.BufferGeometry().setFromPoints(pts);
+          const guideMat = new THREE.LineBasicMaterial({
+            color: bubbleTile2x2 ? '#38bdf8' : '#64748b',
+            transparent: true,
+            opacity: bubbleTile2x2 ? 0.55 : 0.45
+          });
+          this._tileGuideLines = new THREE.LineSegments(guideGeo, guideMat);
+          this.targetGroup.add(this._tileGuideLines);
+        }
 
         if (outlineEnabled && outlineThickness > 0.0005) {
           const hull = createInvertedHullGeometry(mergedSurface, outlineThickness);
@@ -2264,10 +2520,17 @@ export class PaintViewport3D {
 
         session.centerY = center.y;
         const maxDim = Math.max(size.x, size.y, size.z, 1.2);
-        session.camDist = maxDim * 1.9 + 1.2;
+        session.camDist = bubbleShape === 'plane' ? maxDim * 1.48 : maxDim * 1.9 + 1.2;
 
-        if (this.currentWinId !== win.id) {
-          this.setCameraSide('front', session);
+        if (this.currentWinId !== win.id || bubbleShapeChanged) {
+          if (win.paintTarget === 'bubble' && bubbleShape === 'cube') {
+            const d = session.camDist * 0.72;
+            this.orbit.target.set(0, session.centerY, 0);
+            this.camera.position.set(d, session.centerY + d * 0.55, d);
+            this.orbit.update();
+          } else {
+            this.setCameraSide('front', session);
+          }
         }
       }
     }
@@ -2377,6 +2640,8 @@ export class PaintViewport3D {
     const sig = JSON.stringify({
       winId: win.id,
       target: win.paintTarget,
+      bubblePreviewShape: win.paintTarget === 'bubble' ? (win.bubblePreviewShape || 'sphere') : null,
+      bubbleTilePreview: win.paintTarget === 'bubble' ? Boolean(win.bubbleTilePreview) : false,
       objId: obj?.id || null,
       type: obj?.type || null,
       params: obj?.params || null,

@@ -68,14 +68,22 @@
         <!-- Paint Mode HUD -->
         <div id="paint-hud-top" class="viewport-hud-top hidden">
           <div id="paint-tool-banner" class="tool-mode-banner hidden"></div>
-          <div class="camera-view-pills" id="paint-camera-pills">
-            <button type="button" class="hud-pill" data-pview="front">Vorne</button>
-            <button type="button" class="hud-pill" data-pview="back">Hinten</button>
-            <button type="button" class="hud-pill" data-pview="left">Links</button>
-            <button type="button" class="hud-pill" data-pview="right">Rechts</button>
-            <button type="button" class="hud-pill" data-pview="top">Oben</button>
-            <button type="button" class="hud-pill" data-pview="bottom">Unten</button>
-            <button type="button" class="hud-pill" data-pview="center">Zentrieren</button>
+          <div class="paint-hud-top-row">
+            <div class="bubble-shape-pills hidden" id="paint-bubble-shape-bar" title="Vorschauform der Texturblase (alle direkt bemalbar)">
+              <button type="button" class="hud-pill active" data-bshape="sphere" title="Als 3D-Kugel anzeigen &amp; bemalen">🫧 Kugel</button>
+              <button type="button" class="hud-pill" data-bshape="cube" title="Als 3D-Würfel anzeigen &amp; bemalen">🧊 Würfel</button>
+              <button type="button" class="hud-pill" data-bshape="plane" title="Als flache Leinwand anzeigen &amp; bemalen">▭ Flach</button>
+              <button type="button" class="hud-pill hidden" id="paint-bubble-tile-btn" title="2×2 Kachel-Vorschau zur Nahtlos-Prüfung (über Kanten malbar)">⊞ 2×2 Kacheln</button>
+            </div>
+            <div class="camera-view-pills" id="paint-camera-pills">
+              <button type="button" class="hud-pill" data-pview="front">Vorne</button>
+              <button type="button" class="hud-pill" data-pview="back">Hinten</button>
+              <button type="button" class="hud-pill" data-pview="left">Links</button>
+              <button type="button" class="hud-pill" data-pview="right">Rechts</button>
+              <button type="button" class="hud-pill" data-pview="top">Oben</button>
+              <button type="button" class="hud-pill" data-pview="bottom">Unten</button>
+              <button type="button" class="hud-pill" data-pview="center">Zentrieren</button>
+            </div>
           </div>
         </div>
 

@@ -77,11 +77,11 @@ export const TEMPLATE_CATALOG = [
     ]
   },
 
-  // Anime-Umgebung Vorlagen
+  // Vorfertigungen
   {
     type: 'building',
     label: 'Gebäudeblock',
-    category: 'Anime-Umgebung',
+    category: 'Vorfertigungen',
     hasAccent: true,
     defaultColor: '#d9d3c7',
     defaultAccent: '#4b6c8b',
@@ -96,7 +96,7 @@ export const TEMPLATE_CATALOG = [
   {
     type: 'roof',
     label: 'Schrägdach',
-    category: 'Anime-Umgebung',
+    category: 'Vorfertigungen',
     hasAccent: true,
     defaultColor: '#455b7a',
     defaultAccent: '#cbd5e1',
@@ -111,7 +111,7 @@ export const TEMPLATE_CATALOG = [
   {
     type: 'stairs',
     label: 'Treppe',
-    category: 'Anime-Umgebung',
+    category: 'Vorfertigungen',
     hasAccent: true,
     defaultColor: '#bfc6d1',
     defaultAccent: '#647082',
@@ -126,7 +126,7 @@ export const TEMPLATE_CATALOG = [
   {
     type: 'chair',
     label: 'Stuhl',
-    category: 'Anime-Umgebung',
+    category: 'Vorfertigungen',
     hasAccent: true,
     defaultColor: '#c98e5b',
     defaultAccent: '#384152',
@@ -140,7 +140,7 @@ export const TEMPLATE_CATALOG = [
   {
     type: 'tree',
     label: 'Baum',
-    category: 'Anime-Umgebung',
+    category: 'Vorfertigungen',
     hasAccent: true,
     defaultColor: '#5ea85b',
     defaultAccent: '#6e4e37',
@@ -153,8 +153,8 @@ export const TEMPLATE_CATALOG = [
   },
   {
     type: 'utility_pole',
-    label: 'Jap. Strommast',
-    category: 'Anime-Umgebung',
+    label: 'Strommast',
+    category: 'Vorfertigungen',
     hasAccent: true,
     defaultColor: '#9aa3ad',
     defaultAccent: '#4e5966',
@@ -166,9 +166,23 @@ export const TEMPLATE_CATALOG = [
     ]
   },
   {
+    type: 'streetlamp',
+    label: 'Straßenlaterne',
+    category: 'Vorfertigungen',
+    hasAccent: true,
+    defaultColor: '#3f4959',
+    defaultAccent: '#fde68a',
+    defaultParams: { height: 4.4, armLength: 1.05, lampStyle: 1 },
+    paramDefs: [
+      { key: 'height', label: 'Höhe', min: 2.0, max: 8.5, step: 0.1 },
+      { key: 'armLength', label: 'Armlänge', min: 0.35, max: 2.2, step: 0.05 },
+      { key: 'lampStyle', label: 'Stil (1=Arm, 2=Laterne)', min: 1, max: 2, step: 1 }
+    ]
+  },
+  {
     type: 'rock',
     label: 'Stilisierter Fels',
-    category: 'Anime-Umgebung',
+    category: 'Vorfertigungen',
     hasAccent: false,
     defaultColor: '#7a8494',
     defaultAccent: '#546458',
