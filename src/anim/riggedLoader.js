@@ -201,6 +201,334 @@ function collectSkeletonBones(root) {
   return ordered;
 }
 
+const PRESET_VRM_NAMES = {
+  a: ['a', 'aa'],
+  e: ['e', 'ee'],
+  i: ['i', 'ih'],
+  o: ['o', 'oh'],
+  u: ['u', 'ou'],
+  smile: ['joy', 'happy', 'smile', 'fun'],
+  blink: ['blink', 'eye_close', 'close'],
+  sad: ['sorrow', 'sad'],
+  angry: ['angry', 'anger'],
+  surprised: ['surprised', 'surprise', 'shock']
+};
+
+const PRESET_REGEX_FALLBACKS = {
+  a: [
+    /(^|[_\-.\s])(fcl_mth_a|mth_a|mouth_a|viseme_aa|viseme_a|vrc\.v_aa|aa|a)($|[_\-.\s])/i,
+    /^あ$/
+  ],
+  e: [
+    /(^|[_\-.\s])(fcl_mth_e|mth_e|mouth_e|viseme_e|viseme_ee|vrc\.v_e|ee|e)($|[_\-.\s])/i,
+    /^え$/
+  ],
+  i: [
+    /(^|[_\-.\s])(fcl_mth_i|mth_i|mouth_i|viseme_i|viseme_ih|vrc\.v_ih|ih|i)($|[_\-.\s])/i,
+    /^い$/
+  ],
+  o: [
+    /(^|[_\-.\s])(fcl_mth_o|mth_o|mouth_o|viseme_o|viseme_oh|vrc\.v_oh|oh|o)($|[_\-.\s])/i,
+    /^お$/
+  ],
+  u: [
+    /(^|[_\-.\s])(fcl_mth_u|mth_u|mouth_u|viseme_u|viseme_ou|vrc\.v_ou|ou|u)($|[_\-.\s])/i,
+    /^う$/
+  ],
+  smile: [
+    /(^|[_\-.\s])(fcl_all_joy|fcl_all_fun|joy|happy|smile|mouth_smile|mouthsmile|laugh|cheerful)($|[_\-.\s])/i,
+    /(fcl_all_joy|fcl_mth_joy|fcl_mth_fun|smile|happy|joy)/i,
+    /(笑い|にっこり|笑顔|微笑)/
+  ],
+  blink: [
+    /(^|[_\-.\s])(fcl_eye_close|eye_close|blink|blink_both|eyeblink|eyes_closed|close_eyes)($|[_\-.\s])/i,
+    /(fcl_eye_close$|eye_close|eyeblink)/i,
+    /(まばたき|ウィンク両|両目閉じ)/
+  ],
+  sad: [
+    /(^|[_\-.\s])(fcl_all_sorrow|sorrow|sad|sadness|cry|frown)($|[_\-.\s])/i,
+    /(fcl_all_sorrow|sorrow|sad)/i,
+    /(悲しい|悲しみ|困る)/
+  ],
+  angry: [
+    /(^|[_\-.\s])(fcl_all_angry|angry|anger|mad|furious)($|[_\-.\s])/i,
+    /(fcl_all_angry|angry|anger)/i,
+    /(怒り|怒る)/
+  ],
+  surprised: [
+    /(^|[_\-.\s])(fcl_all_surprised|surprised|surprise|shock|shocked|amazed)($|[_\-.\s])/i,
+    /(fcl_all_surprised|surpris|shock)/i,
+    /(驚き|びっくり)/
+  ]
+};
+
+function cleanPartLabel(mesh, idx) {
+  let raw = String(mesh.name || '').trim();
+  if (!raw || /^mesh(_\d+)?$/i.test(raw) || /^primitive(_\d+)?$/i.test(raw)) {
+    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const matName = String(mat?.name || '').trim();
+    if (matName) raw = matName;
+    else if (mesh.parent?.name && !/^scene|root|armature$/i.test(mesh.parent.name)) {
+      raw = mesh.parent.name;
+    }
+  }
+  if (!raw) raw = `Mesh ${idx + 1}`;
+  return raw;
+}
+
+function extractMeshCatalog(wrapper, gltf = null) {
+  const parts = [];
+  const meshByPartKey = new Map();
+  const allMeshes = [];
+  const meshesByGltfMeshIdx = new Map();
+  const meshesByGltfNodeIdx = new Map();
+  const associations = gltf?.parser?.associations || null;
+
+  const pushMapArr = (map, key, val) => {
+    if (key === undefined || key === null) return;
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    if (!arr.includes(val)) arr.push(val);
+  };
+
+  let partIdx = 0;
+  wrapper.traverse((obj) => {
+    if (!obj.isMesh && !obj.isSkinnedMesh) return;
+    const partKey = `part_${partIdx}`;
+    const label = cleanPartLabel(obj, partIdx);
+    partIdx += 1;
+
+    obj.userData._aapPartKey = partKey;
+    parts.push({ key: partKey, label });
+    meshByPartKey.set(partKey, obj);
+    allMeshes.push(obj);
+
+    if (associations) {
+      const assoc = associations.get(obj);
+      const parentAssoc = obj.parent ? associations.get(obj.parent) : null;
+      const meshIdx = assoc?.meshes ?? parentAssoc?.meshes;
+      const nodeIdx = assoc?.nodes ?? parentAssoc?.nodes;
+      if (meshIdx !== undefined) pushMapArr(meshesByGltfMeshIdx, meshIdx, obj);
+      if (nodeIdx !== undefined) pushMapArr(meshesByGltfNodeIdx, nodeIdx, obj);
+    }
+  });
+
+  // Also map glTF node indices that point to Groups containing multiple primitive meshes
+  if (associations) {
+    for (const [nodeObj, assoc] of associations.entries()) {
+      if (assoc?.nodes === undefined || !nodeObj?.traverse) continue;
+      nodeObj.traverse((child) => {
+        if (child.isMesh || child.isSkinnedMesh) {
+          pushMapArr(meshesByGltfNodeIdx, assoc.nodes, child);
+        }
+      });
+    }
+  }
+
+  const morphs = [];
+  const seenKeys = new Set();
+
+  // 1. VRM 0.x blendShapeMaster.blendShapeGroups
+  const vrm0Groups = gltf?.parser?.json?.extensions?.VRM?.blendShapeMaster?.blendShapeGroups;
+  if (Array.isArray(vrm0Groups)) {
+    vrm0Groups.forEach((grp, gIdx) => {
+      if (!grp || !Array.isArray(grp.binds) || grp.binds.length === 0) return;
+      const presetLower = String(grp.presetName || '').trim().toLowerCase();
+      const rawName = String(grp.name || grp.presetName || `VRM_${gIdx}`).trim();
+      const bindings = [];
+      for (const b of grp.binds) {
+        const targetMeshes = meshesByGltfMeshIdx.get(b.mesh) || (allMeshes[b.mesh] ? [allMeshes[b.mesh]] : []);
+        const w = Math.max(0, Math.min(1, Number(b.weight ?? 100) / 100));
+        const mIdx = Number(b.index);
+        if (!Number.isInteger(mIdx) || mIdx < 0 || w <= 0) continue;
+        for (const tm of targetMeshes) {
+          if (tm.morphTargetInfluences && mIdx < tm.morphTargetInfluences.length) {
+            bindings.push({ partKey: tm.userData._aapPartKey, morphIndex: mIdx, weight: w });
+          }
+        }
+      }
+      if (bindings.length === 0) return;
+      let key = `vrm:${presetLower && presetLower !== 'unknown' ? presetLower : rawName}`;
+      if (seenKeys.has(key)) key = `${key}_${gIdx}`;
+      seenKeys.add(key);
+      morphs.push({
+        key,
+        label: rawName,
+        kind: 'vrm',
+        vrmPreset: presetLower && presetLower !== 'unknown' ? presetLower : null,
+        bindings
+      });
+    });
+  }
+
+  // 2. VRM 1.0 VRMC_vrm.expressions (preset + custom)
+  const vrm1Expr = gltf?.parser?.json?.extensions?.VRMC_vrm?.expressions;
+  if (vrm1Expr && typeof vrm1Expr === 'object') {
+    const collectVrm1 = (mapObj, isPreset) => {
+      if (!mapObj || typeof mapObj !== 'object') return;
+      for (const [exprName, def] of Object.entries(mapObj)) {
+        if (!def || !Array.isArray(def.morphTargetBinds) || def.morphTargetBinds.length === 0) continue;
+        const bindings = [];
+        for (const b of def.morphTargetBinds) {
+          const targetMeshes = meshesByGltfNodeIdx.get(b.node) || [];
+          const w = Math.max(0, Math.min(1, Number(b.weight ?? 1)));
+          const mIdx = Number(b.index);
+          if (!Number.isInteger(mIdx) || mIdx < 0 || w <= 0) continue;
+          for (const tm of targetMeshes) {
+            if (tm.morphTargetInfluences && mIdx < tm.morphTargetInfluences.length) {
+              bindings.push({ partKey: tm.userData._aapPartKey, morphIndex: mIdx, weight: w });
+            }
+          }
+        }
+        if (bindings.length === 0) continue;
+        const lower = String(exprName).trim().toLowerCase();
+        let key = `vrm1:${lower}`;
+        if (seenKeys.has(key)) key = `${key}_c`;
+        seenKeys.add(key);
+        morphs.push({
+          key,
+          label: exprName,
+          kind: 'vrm',
+          vrmPreset: isPreset ? lower : null,
+          bindings
+        });
+      }
+    };
+    collectVrm1(vrm1Expr.preset, true);
+    collectVrm1(vrm1Expr.custom, false);
+  }
+
+  // 3. All direct Three.js morphTargetDictionary entries across all meshes (GLB / GLTF / FBX / VRM)
+  const rawByName = new Map();
+  for (const mesh of allMeshes) {
+    const dict = mesh.morphTargetDictionary;
+    const infl = mesh.morphTargetInfluences;
+    if (!dict || !infl) continue;
+    const partKey = mesh.userData._aapPartKey;
+    for (const [mName, mIdx] of Object.entries(dict)) {
+      if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx >= infl.length) continue;
+      let entry = rawByName.get(mName);
+      if (!entry) {
+        entry = {
+          key: `morph:${mName}`,
+          label: mName,
+          kind: 'morph',
+          vrmPreset: null,
+          bindings: []
+        };
+        rawByName.set(mName, entry);
+      }
+      entry.bindings.push({ partKey, morphIndex: mIdx, weight: 1 });
+    }
+  }
+  for (const entry of rawByName.values()) {
+    if (!seenKeys.has(entry.key)) {
+      seenKeys.add(entry.key);
+      morphs.push(entry);
+    }
+  }
+
+  // 4. Resolve standard preset IDs (a, e, i, o, u, smile, blink, sad, angry, surprised)
+  const presetMap = {};
+  const vrmMorphs = morphs.filter((m) => m.kind === 'vrm');
+  const rawMorphs = morphs.filter((m) => m.kind === 'morph');
+
+  for (const [presetId, vrmNames] of Object.entries(PRESET_VRM_NAMES)) {
+    let found = null;
+    // Priority 1: Exact VRM presetName match
+    for (const vn of vrmNames) {
+      found = vrmMorphs.find((m) => m.vrmPreset === vn);
+      if (found) break;
+    }
+    // Priority 2: VRM group label exact or regex match
+    if (!found) {
+      for (const vn of vrmNames) {
+        found = vrmMorphs.find((m) => m.label.toLowerCase() === vn);
+        if (found) break;
+      }
+    }
+    if (!found) {
+      const regexes = PRESET_REGEX_FALLBACKS[presetId] || [];
+      for (const rx of regexes) {
+        found = vrmMorphs.find((m) => rx.test(m.label));
+        if (found) break;
+      }
+    }
+    // Priority 3: Raw morphTargetDictionary name regex match
+    if (!found) {
+      const regexes = PRESET_REGEX_FALLBACKS[presetId] || [];
+      for (const rx of regexes) {
+        found = rawMorphs.find((m) => rx.test(m.label));
+        if (found) break;
+      }
+    }
+    presetMap[presetId] = found ? found.key : null;
+  }
+
+  return {
+    meshByPartKey,
+    meshCatalog: {
+      hasMesh: parts.length > 0,
+      parts,
+      morphs,
+      presetMap
+    }
+  };
+}
+
+/**
+ * Applies evaluated morph weights and hidden sub-mesh part visibility directly to live Three.js meshes.
+ * Zero per-frame heap allocations on the hot path when no hidden parts change.
+ */
+export function applyActorMorphsAndVisibility(meshByPartKey, meshCatalog, morphWeights, hiddenMeshParts) {
+  if (!meshByPartKey || meshByPartKey.size === 0) return;
+
+  // 1. Reset morphTargetInfluences to 0 on all morph-capable meshes
+  for (const mesh of meshByPartKey.values()) {
+    if (mesh.morphTargetInfluences && mesh.morphTargetInfluences.length > 0) {
+      mesh.morphTargetInfluences.fill(0);
+    }
+  }
+
+  // 2. Apply active morph weights using meshCatalog bindings (supports VRM multi-bind + direct morphs)
+  if (morphWeights && typeof morphWeights === 'object') {
+    const morphList = meshCatalog?.morphs || [];
+    for (const [mKey, rawVal] of Object.entries(morphWeights)) {
+      const val = Math.max(0, Math.min(1, Number(rawVal) || 0));
+      if (val <= 0.0005) continue;
+      const def = morphList.find((m) => m.key === mKey);
+      if (def && Array.isArray(def.bindings)) {
+        for (const bind of def.bindings) {
+          const mesh = meshByPartKey.get(bind.partKey);
+          if (!mesh?.morphTargetInfluences) continue;
+          if (bind.morphIndex >= 0 && bind.morphIndex < mesh.morphTargetInfluences.length) {
+            const cur = mesh.morphTargetInfluences[bind.morphIndex] || 0;
+            mesh.morphTargetInfluences[bind.morphIndex] = Math.min(1, cur + val * (bind.weight ?? 1));
+          }
+        }
+      } else if (mKey.startsWith('morph:')) {
+        const rawName = mKey.slice(6);
+        for (const mesh of meshByPartKey.values()) {
+          const idx = mesh.morphTargetDictionary?.[rawName];
+          if (idx !== undefined && mesh.morphTargetInfluences && idx < mesh.morphTargetInfluences.length) {
+            const cur = mesh.morphTargetInfluences[idx] || 0;
+            mesh.morphTargetInfluences[idx] = Math.min(1, cur + val);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Apply sub-mesh part visibility
+  const hiddenList = Array.isArray(hiddenMeshParts) ? hiddenMeshParts : [];
+  for (const [partKey, mesh] of meshByPartKey.entries()) {
+    mesh.visible = !hiddenList.includes(partKey);
+  }
+}
+
 async function parseBufferToScene(buffer, ext) {
   let root = null;
   let gltf = null;
@@ -256,13 +584,15 @@ async function parseBufferToScene(buffer, ext) {
     };
   });
 
+  const { meshByPartKey, meshCatalog } = extractMeshCatalog(wrapper, gltf);
+
   // Dispose temporary scene cleanly if caller only wanted metadata, or return live instance
-  return { root: wrapper, bones, boneInfos };
+  return { root: wrapper, bones, boneInfos, meshByPartKey, meshCatalog };
 }
 
 /**
  * Registers a 3D file (.vrm, .glb, .gltf, .fbx, .obj, .stl) in the Rigged Registry
- * and inspects its full Bone hierarchy so Animation Mode can pose and animate it.
+ * and inspects its full Bone hierarchy & Blendshape/Mesh catalog so Animation Mode can pose and animate it.
  */
 export async function loadRiggedActorFile(file) {
   const fileName = file.name || 'Charakter.vrm';
@@ -270,7 +600,7 @@ export async function loadRiggedActorFile(file) {
   const baseName = fileName.replace(/\.[^.]+$/, '') || 'Charakter';
   const buffer = await file.arrayBuffer();
 
-  // Parse once to validate & extract bone names + rest pose
+  // Parse once to validate & extract bone names + rest pose + morph targets / VRM expressions
   const parsed = await parseBufferToScene(buffer.slice(0), ext);
   const assetId = nextRigAssetId();
 
@@ -285,7 +615,8 @@ export async function loadRiggedActorFile(file) {
     ext,
     buffer,
     boneInfos: parsed.boneInfos,
-    hasBones: parsed.boneInfos.length > 0
+    hasBones: parsed.boneInfos.length > 0,
+    meshCatalog: parsed.meshCatalog
   };
   riggedRegistry.set(assetId, meta);
   return {
@@ -294,7 +625,8 @@ export async function loadRiggedActorFile(file) {
     fileName,
     format: meta.format,
     boneInfos: parsed.boneInfos,
-    hasBones: meta.hasBones
+    hasBones: meta.hasBones,
+    meshCatalog: parsed.meshCatalog
   };
 }
 
@@ -303,7 +635,7 @@ export function getRiggedAssetMeta(assetId) {
 }
 
 /**
- * Instantiates an independent rigged Three.js Object3D + bone lookup map for AnimViewport3D.
+ * Instantiates an independent rigged Three.js Object3D + bone & mesh lookup maps for AnimViewport3D.
  */
 export async function instantiateRiggedActor(assetId) {
   const entry = riggedRegistry.get(assetId);
@@ -317,7 +649,9 @@ export async function instantiateRiggedActor(assetId) {
     root: parsed.root,
     bones: parsed.bones,
     boneByName,
-    boneInfos: parsed.boneInfos
+    boneInfos: parsed.boneInfos,
+    meshByPartKey: parsed.meshByPartKey,
+    meshCatalog: parsed.meshCatalog
   };
 }
 

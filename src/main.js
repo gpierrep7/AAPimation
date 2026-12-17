@@ -208,11 +208,15 @@ function boot() {
     try {
       const { loadSkyboxImageFile } = await import('./anim/skyboxEngine.js');
       const res = await loadSkyboxImageFile(file);
-      store.getState().updateActiveSubScene(win.id, (sc) => {
-        sc.skybox.mode = 'image';
-        sc.skybox.imageDataUrl = res.dataUrl;
-        sc.skybox.imageName = res.name;
-      });
+      store.getState().updateActiveSubScene(
+        win.id,
+        (sc) => {
+          sc.skybox.mode = 'image';
+          sc.skybox.imageDataUrl = res.dataUrl;
+          sc.skybox.imageName = res.name;
+        },
+        { recordHistory: true }
+      );
       store.getState().showToast(`Skybox-Bild „${res.name}“ geladen`, 'success');
     } catch (err) {
       store.getState().showToast(`Skybox-Fehler: ${err.message}`, 'error');

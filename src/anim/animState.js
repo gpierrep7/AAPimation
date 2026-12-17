@@ -298,9 +298,29 @@ export function createAnimationWindow(title = 'Animation', customSubScenes = nul
     autoKey: false,
     showBones: true,
     showGrid: true,
-    rightTab: 'inspector' // 'inspector' | 'skybox' | 'effects'
+    rightTab: 'inspector', // 'inspector' | 'skybox' | 'effects'
+    past: [],
+    future: []
   };
 }
+
+/**
+ * Standard VRM / Blendshape Mouth Visemes & Facial Expression Presets
+ */
+export const MESH_EXPRESSION_PRESETS = [
+  // Mouth visemes (Lip-Sync)
+  { id: 'a', label: 'A', group: 'mouth', title: 'Mundform A (Lip-Sync)' },
+  { id: 'e', label: 'E', group: 'mouth', title: 'Mundform E (Lip-Sync)' },
+  { id: 'i', label: 'I', group: 'mouth', title: 'Mundform I (Lip-Sync)' },
+  { id: 'o', label: 'O', group: 'mouth', title: 'Mundform O (Lip-Sync)' },
+  { id: 'u', label: 'U', group: 'mouth', title: 'Mundform U (Lip-Sync)' },
+  // Facial expressions
+  { id: 'smile', label: 'Lächeln', icon: '😊', group: 'expression', title: 'Lächeln / Freude (Joy / Happy)' },
+  { id: 'blink', label: 'Augen zu', icon: '😌', group: 'expression', title: 'Augen schließen / Blinzeln (Blink)' },
+  { id: 'sad', label: 'Traurig', icon: '😢', group: 'expression', title: 'Trauriger Ausdruck (Sad / Sorrow)' },
+  { id: 'angry', label: 'Wütend', icon: '😠', group: 'expression', title: 'Wütender Ausdruck (Angry)' },
+  { id: 'surprised', label: 'Überrascht', icon: '😲', group: 'expression', title: 'Überraschter Ausdruck (Surprised)' }
+];
 
 /**
  * Humanoid Bone Matching & Optional Starter Poses (VRM 0.x/1.0, Mixamo, Blender/FBX)

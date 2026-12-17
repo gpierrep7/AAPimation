@@ -50,6 +50,9 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
   function renderTopBar(state) {
     const activeWin = state.getActiveWindow();
     const isModel = activeWin?.kind === 'model';
+    const isAnim = activeWin?.kind === 'animation';
+    const canUndo = isModel ? state.past.length > 0 : isAnim ? (activeWin.past?.length || 0) > 0 : false;
+    const canRedo = isModel ? state.future.length > 0 : isAnim ? (activeWin.future?.length || 0) > 0 : false;
     const paintObj = activeWin?.kind === 'paint' ? state.getObjectForPaintWindow(activeWin) : null;
     const hasSel = isModel ? Boolean(state.selectedId) : Boolean(paintObj);
     const targetModelWin = getTargetModelWindow(state);
@@ -64,8 +67,8 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
       </div>
 
       <div class="topbar-group">
-        <button type="button" id="tb-undo" class="btn" ${!isModel || state.past.length === 0 ? 'disabled' : ''} title="Rückgängig (Strg+Z)">↶ Undo</button>
-        <button type="button" id="tb-redo" class="btn" ${!isModel || state.future.length === 0 ? 'disabled' : ''} title="Wiederherstellen (Strg+Y)">↷ Redo</button>
+        <button type="button" id="tb-undo" class="btn" ${!canUndo ? 'disabled' : ''} title="Rückgängig (Strg+Z)">↶ Undo</button>
+        <button type="button" id="tb-redo" class="btn" ${!canRedo ? 'disabled' : ''} title="Wiederherstellen (Strg+Y)">↷ Redo</button>
         <button type="button" id="tb-dup" class="btn" ${!isModel || !hasSel ? 'disabled' : ''} title="Auswahl duplizieren (Shift+D)">⧉ Duplizieren</button>
         <button type="button" id="tb-del" class="btn btn-danger" ${!isModel || !hasSel ? 'disabled' : ''} title="Löschen (X / Entf)">✕ Löschen</button>
 
@@ -87,9 +90,19 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
         <button type="button" id="tb-export-sel" class="btn btn-teal" ${!hasSel ? 'disabled' : ''} title="Ausgewähltes Objekt exportieren (${escapeHtml(exportFmt.name)})">
           ⬇ Auswahl ${escapeHtml(exportFmt.shortLabel)}
         </button>
+        ${
+          isAnim
+            ? `
+        <button type="button" id="tb-export-all" class="btn btn-primary" title="Animations-Clip als MP4, MOV oder PNG-Sequenz rendern">
+          🎬 Clip rendern
+        </button>
+        `
+            : `
         <button type="button" id="tb-export-all" class="btn btn-primary" ${targetModelWin.objects.length === 0 ? 'disabled' : ''} title="Gesamte Szene exportieren (${escapeHtml(exportFmt.name)}) — Format unter Einstellungen änderbar">
           ⬇ Szene Export (${escapeHtml(exportFmt.shortLabel)})
         </button>
+        `
+        }
       </div>
     `;
 
@@ -166,6 +179,10 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
 
     topbarEl.querySelector('#tb-export-all')?.addEventListener('click', async () => {
       const s = store.getState();
+      if (s.getActiveWindow()?.kind === 'animation') {
+        s.setActiveModal('anim-render-clip');
+        return;
+      }
       const mw = getTargetModelWindow(s);
       try {
         const res = await exportSceneObjects(mw.objects, null, s.fileSettings);
@@ -764,6 +781,7 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
           <tr><td>${fmt('model.undo')} / ${fmt('model.redo')}</td><td>Rückgängig / Wiederherstellen</td></tr>
           <tr><td>${fmt('anim.playPause')} / ${fmt('anim.prevFrame')} ${fmt('anim.nextFrame')}</td><td>Animation: Abspielen / Pause · Frame schrittweise</td></tr>
           <tr><td>${fmt('anim.keyframe')} / ${fmt('anim.togglePose')}</td><td>Animation: Keyframe setzen / Objekt- &amp; Knochen-Modus</td></tr>
+          <tr><td>${fmt('anim.undo')} / ${fmt('anim.redo')}</td><td>Animation: Rückgängig / Wiederherstellen</td></tr>
           <tr><td>${fmt('anim.takePhoto')}</td><td>Animation: Foto durch aktive Foto-Kamera aufnehmen</td></tr>
           <tr><td>3D-Import</td><td>Unterstützt .vrm, .glb, .gltf, .obj, .fbx, .stl</td></tr>
         </table>
@@ -800,7 +818,9 @@ export function initTopBar(topbarEl, modalBackdropEl, modalDialogEl, fileInputEl
   function sync(state) {
     const activeWin = state.getActiveWindow();
     const targetMw = getTargetModelWindow(state);
-    const barSig = `${state.activeWindowId}|${activeWin?.kind}|${state.selectedId}|${state.objects.length}|${state.past.length}|${state.future.length}|${targetMw.objects.length}|${state.fileSettings?.exportFormat || 'glb'}|${state.fileSettings?.saveScope || 'project'}`;
+    const animPastLen = activeWin?.kind === 'animation' ? activeWin.past?.length || 0 : 0;
+    const animFutureLen = activeWin?.kind === 'animation' ? activeWin.future?.length || 0 : 0;
+    const barSig = `${state.activeWindowId}|${activeWin?.kind}|${state.selectedId}|${state.objects.length}|${state.past.length}|${state.future.length}|${animPastLen}|${animFutureLen}|${targetMw.objects.length}|${state.fileSettings?.exportFormat || 'glb'}|${state.fileSettings?.saveScope || 'project'}`;
     if (barSig !== prevBarSig) {
       prevBarSig = barSig;
       renderTopBar(state);

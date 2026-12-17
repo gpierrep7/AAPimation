@@ -3,8 +3,17 @@ import { OrbitControls } from '../../vendor/three/OrbitControls.js';
 import { TransformControls } from '../../vendor/three/TransformControls.js';
 import { store } from '../store.js';
 import { COLOR_FILTERS, createDefaultPhotoConfig } from './animState.js';
-import { evaluateSubSceneAtFrame } from './animEvaluator.js';
-import { instantiateRiggedActor, disposeObject3DTree, disposeAllRiggedAssets } from './riggedLoader.js';
+import {
+  evaluateSubSceneAtFrame,
+  markTrackLiveEdit,
+  clearTrackLiveEdit
+} from './animEvaluator.js';
+import {
+  instantiateRiggedActor,
+  disposeObject3DTree,
+  disposeAllRiggedAssets,
+  applyActorMorphsAndVisibility
+} from './riggedLoader.js';
 import { SkyboxDomeController } from './skyboxEngine.js';
 import { saveBlobWithSettings } from '../export/fileIO.js';
 import { matchesKeybinding } from '../keybindings.js';
@@ -202,6 +211,18 @@ export class AnimViewport3D {
     this.orbit.update();
 
     this._syncingCameraFromOrbit = false;
+    this._orbitDragging = false;
+    this.orbit.addEventListener('start', () => {
+      this._orbitDragging = true;
+      if (!this.isActive || this._syncingCameraFromOrbit) return;
+      const win = this._getActiveAnimWindow();
+      if (win && win.activeViewCameraId && win.activeViewCameraId !== 'view') {
+        store.getState().pushAnimHistory(win.id);
+      }
+    });
+    this.orbit.addEventListener('end', () => {
+      this._orbitDragging = false;
+    });
     this.orbit.addEventListener('change', () => {
       if (!this.isActive || this._syncingCameraFromOrbit) return;
       const win = this._getActiveAnimWindow();
@@ -220,6 +241,10 @@ export class AnimViewport3D {
     this._gizmoTargetMeta = null; // { kind: 'actor'|'camera'|'light'|'bone', id, boneName? }
 
     this.transform.addEventListener('dragging-changed', (e) => {
+      if (e.value && !this._gizmoDragging) {
+        const win = this._getActiveAnimWindow();
+        if (win) store.getState().pushAnimHistory(win.id);
+      }
       this._gizmoDragging = e.value;
       this.orbit.enabled = !e.value;
     });
@@ -386,8 +411,13 @@ export class AnimViewport3D {
 
     this._onKeyDown = (e) => {
       if (!this.isActive) return;
-      const tag = document.activeElement?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName;
+      const isTextInput =
+        (tag === 'INPUT' && !['range', 'checkbox', 'button', 'color'].includes(activeEl?.type)) ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT';
+      if (isTextInput) return;
       const state = store.getState();
       if (state.activeModal) return;
       const win = this._getActiveAnimWindow(state);
@@ -395,7 +425,16 @@ export class AnimViewport3D {
       if (!win || !sub) return;
 
       const kb = state.keybindings || {};
-      if (matchesKeybinding(e, kb['anim.playPause'])) {
+      const isCtrlShiftZ = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && String(e.key || '').toLowerCase() === 'z';
+      if (matchesKeybinding(e, kb['anim.undo'])) {
+        e.preventDefault();
+        activeEl?.blur?.();
+        state.undoAnim(win.id);
+      } else if (matchesKeybinding(e, kb['anim.redo']) || isCtrlShiftZ) {
+        e.preventDefault();
+        activeEl?.blur?.();
+        state.redoAnim(win.id);
+      } else if (matchesKeybinding(e, kb['anim.playPause'])) {
         e.preventDefault();
         this.togglePlayback();
       } else if (matchesKeybinding(e, kb['anim.nextFrame'], { ignoreShift: true })) {
@@ -472,7 +511,6 @@ export class AnimViewport3D {
             selectedId: hit.userData.actorId,
             selectedBoneName: hit.userData.boneName,
             toolMode: 'pose',
-            gizmoMode: 'rotate',
             rightTab: 'inspector'
           });
           return;
@@ -564,9 +602,9 @@ export class AnimViewport3D {
       if (!cam) return;
       cam.position = pos;
       cam.target = tgt;
+      const key = `camera:${cam.id}`;
       if (win.autoKey) {
         const f = Math.round(sc.timeline.currentFrame || 0);
-        const key = `camera:${cam.id}`;
         const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
         list.push({
           frame: f,
@@ -574,6 +612,9 @@ export class AnimViewport3D {
         });
         list.sort((a, b) => a.frame - b.frame);
         sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
       }
     });
   }
@@ -587,7 +628,13 @@ export class AnimViewport3D {
 
     if (meta.kind === 'bone') {
       const q = obj.quaternion;
-      state.setActorBoneRotation(win.id, meta.id, meta.boneName, [q.x, q.y, q.z, q.w]);
+      const p = obj.position;
+      const s = obj.scale;
+      state.setActorBoneTransform(win.id, meta.id, meta.boneName, {
+        q: [q.x, q.y, q.z, q.w],
+        p: [p.x, p.y, p.z],
+        s: [Math.max(0.01, s.x), Math.max(0.01, s.y), Math.max(0.01, s.z)]
+      });
       return;
     }
 
@@ -613,13 +660,16 @@ export class AnimViewport3D {
         actor.position = pos;
         actor.rotation = rot;
         actor.scale = scl;
+        const key = `actor:${actor.id}:transform`;
         if (w.autoKey) {
           const f = Math.round(sc.timeline.currentFrame || 0);
-          const key = `actor:${actor.id}:transform`;
           const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
           list.push({ frame: f, value: { position: [...pos], rotation: [...rot], scale: [...scl] } });
           list.sort((a, b) => a.frame - b.frame);
           sc.timeline.keyframes[key] = list;
+          clearTrackLiveEdit(sc, key);
+        } else {
+          markTrackLiveEdit(sc, key);
         }
       });
       return;
@@ -631,13 +681,30 @@ export class AnimViewport3D {
         Number(obj.position.y.toFixed(3)),
         Number(obj.position.z.toFixed(3))
       ];
+      const isRotating = this.transform.mode === 'rotate';
       state.updateActiveSubScene(win.id, (sc, w) => {
         const cam = sc.cameras.find((c) => c.id === meta.id);
         if (!cam) return;
         cam.position = pos;
+        if (isRotating) {
+          const curDist = Math.max(
+            0.5,
+            Math.hypot(
+              (cam.target?.[0] || 0) - pos[0],
+              (cam.target?.[1] || 0) - pos[1],
+              (cam.target?.[2] || 0) - pos[2]
+            )
+          );
+          const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(obj.quaternion).normalize();
+          cam.target = [
+            Number((pos[0] + fwd.x * curDist).toFixed(3)),
+            Number((pos[1] + fwd.y * curDist).toFixed(3)),
+            Number((pos[2] + fwd.z * curDist).toFixed(3))
+          ];
+        }
+        const key = `camera:${cam.id}`;
         if (w.autoKey) {
           const f = Math.round(sc.timeline.currentFrame || 0);
-          const key = `camera:${cam.id}`;
           const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
           list.push({
             frame: f,
@@ -645,6 +712,9 @@ export class AnimViewport3D {
           });
           list.sort((a, b) => a.frame - b.frame);
           sc.timeline.keyframes[key] = list;
+          clearTrackLiveEdit(sc, key);
+        } else {
+          markTrackLiveEdit(sc, key);
         }
       });
       return;
@@ -660,9 +730,9 @@ export class AnimViewport3D {
         const lgt = sc.lights.find((l) => l.id === meta.id);
         if (!lgt) return;
         lgt.position = pos;
+        const key = `light:${lgt.id}`;
         if (w.autoKey) {
           const f = Math.round(sc.timeline.currentFrame || 0);
-          const key = `light:${lgt.id}`;
           const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
           list.push({
             frame: f,
@@ -670,6 +740,9 @@ export class AnimViewport3D {
           });
           list.sort((a, b) => a.frame - b.frame);
           sc.timeline.keyframes[key] = list;
+          clearTrackLiveEdit(sc, key);
+        } else {
+          markTrackLiveEdit(sc, key);
         }
       });
     }
@@ -689,14 +762,15 @@ export class AnimViewport3D {
       Number(this._viewTarget.y.toFixed(3)),
       Number(this._viewTarget.z.toFixed(3))
     ];
+    state.pushAnimHistory(win.id);
     state.updateActiveSubScene(win.id, (sc, w) => {
       const cam = sc.cameras.find((c) => c.id === camId);
       if (!cam) return;
       cam.position = pos;
       cam.target = tgt;
+      const key = `camera:${cam.id}`;
       if (w.autoKey) {
         const f = Math.round(sc.timeline.currentFrame || 0);
-        const key = `camera:${cam.id}`;
         const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
         list.push({
           frame: f,
@@ -704,6 +778,9 @@ export class AnimViewport3D {
         });
         list.sort((a, b) => a.frame - b.frame);
         sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
       }
     });
     state.showToast('View-Kamera Ansicht auf Kamera übernommen', 'success');
@@ -726,15 +803,14 @@ export class AnimViewport3D {
     const sub = state.getActiveSubScene(win);
     if (!win || !sub) return;
     if (state.animPlaying) {
-      // Commit exact playback frame back to store on pause
-      state.updateActiveSubScene(win.id, (sc) => {
-        sc.timeline.currentFrame = Math.round(this._playbackFrame);
-      });
+      // Commit exact playback frame back to store on pause & sync working state
+      state.setAnimCurrentFrame(win.id, Math.round(this._playbackFrame));
       state.setAnimPlaying(false);
     } else {
       const dur = Math.max(1, sub.timeline.durationFrames || 120);
-      this._playbackFrame =
-        sub.timeline.currentFrame >= dur ? 0 : Number(sub.timeline.currentFrame || 0);
+      const startF = sub.timeline.currentFrame >= dur ? 0 : Number(sub.timeline.currentFrame || 0);
+      this._playbackFrame = startF;
+      state.setAnimCurrentFrame(win.id, Math.round(startF));
       this._lastTime = performance.now();
       state.setAnimPlaying(true);
     }
@@ -749,9 +825,7 @@ export class AnimViewport3D {
     const dur = Math.max(1, sub.timeline.durationFrames || 120);
     const nextF = Math.max(0, Math.min(dur, Math.round((sub.timeline.currentFrame || 0) + delta)));
     this._playbackFrame = nextF;
-    state.updateActiveSubScene(win.id, (sc) => {
-      sc.timeline.currentFrame = nextF;
-    });
+    state.setAnimCurrentFrame(win.id, nextF);
   }
 
   seekToFrame(frame) {
@@ -762,9 +836,7 @@ export class AnimViewport3D {
     const dur = Math.max(1, sub.timeline.durationFrames || 120);
     const clamped = Math.max(0, Math.min(dur, Math.round(Number(frame) || 0)));
     this._playbackFrame = clamped;
-    state.updateActiveSubScene(win.id, (sc) => {
-      sc.timeline.currentFrame = clamped;
-    });
+    state.setAnimCurrentFrame(win.id, clamped);
   }
 
   _buildModelSnapshotIntoGroup(group, obj) {
@@ -790,9 +862,17 @@ export class AnimViewport3D {
     };
     const outlineActive = Boolean(obj.outline?.enabled && obj.outline?.thickness > 0);
     const outlineSourceGeos = [];
+    const meshByPartKey = new Map();
+    const parts = [];
+    const registerPart = (mesh, label) => {
+      const partKey = `part_${parts.length}`;
+      mesh.userData._aapPartKey = partKey;
+      meshByPartKey.set(partKey, mesh);
+      parts.push({ key: partKey, label });
+    };
 
     if (useOriginalParts) {
-      for (const part of importedParts) {
+      importedParts.forEach((part, idx) => {
         const partGeo = part._tempCloned ? part.geo : part.geo.clone();
         const partTex = part.mapDataUrl
           ? getTextureFromDataUrl(part.mapDataUrl, { repeat: true, anisotropy: this._maxAnisotropy })
@@ -815,10 +895,11 @@ export class AnimViewport3D {
         const mesh = new THREE.Mesh(partGeo, mat);
         if (part.transparent && !(part.alphaTest > 0)) mesh.renderOrder = 2;
         group.add(mesh);
+        registerPart(mesh, part.name || `Mesh-Teil ${idx + 1}`);
         if (outlineActive && !part.transparent && !part.isOverlay) {
           outlineSourceGeos.push(partGeo);
         }
-      }
+      });
       if (primaryGeo) primaryGeo.dispose();
       if (accentGeo) accentGeo.dispose();
     } else {
@@ -831,6 +912,7 @@ export class AnimViewport3D {
       );
       const pMesh = new THREE.Mesh(primaryGeo, pMat);
       group.add(pMesh);
+      registerPart(pMesh, 'Haupt-Mesh');
       if (outlineActive) outlineSourceGeos.push(primaryGeo);
 
       if (accentGeo) {
@@ -843,6 +925,7 @@ export class AnimViewport3D {
         );
         const aMesh = new THREE.Mesh(accentGeo, aMat);
         group.add(aMesh);
+        registerPart(aMesh, 'Akzent-Mesh');
         if (outlineActive) outlineSourceGeos.push(accentGeo);
       }
     }
@@ -857,8 +940,19 @@ export class AnimViewport3D {
         srcGeo.dispose();
         const outMesh = new THREE.Mesh(outGeo, createOutlineMaterial(obj.outline.color));
         group.add(outMesh);
+        registerPart(outMesh, 'Outline');
       }
     }
+
+    return {
+      meshByPartKey,
+      meshCatalog: {
+        hasMesh: parts.length > 0,
+        parts,
+        morphs: [],
+        presetMap: {}
+      }
+    };
   }
 
   _buildBoneOverlayForEntry(entry, actorId) {
@@ -965,7 +1059,11 @@ export class AnimViewport3D {
           sig: '',
           loading: false,
           rigData: null,
+          meshByPartKey: new Map(),
+          meshCatalog: null,
           restQuats: new Map(),
+          restPositions: new Map(),
+          restScales: new Map(),
           boneMarkerGroup: null,
           boneMarkers: [],
           boneLines: null,
@@ -983,7 +1081,18 @@ export class AnimViewport3D {
             entry.group.remove(ch);
             disposeObject3DTree(ch);
           }
-          this._buildModelSnapshotIntoGroup(entry.group, actor.modelSnapshot);
+          const built = this._buildModelSnapshotIntoGroup(entry.group, actor.modelSnapshot);
+          entry.meshByPartKey = built.meshByPartKey;
+          entry.meshCatalog = built.meshCatalog;
+          const activeWin = this._getActiveAnimWindow();
+          if (activeWin && (!actor.meshCatalog || (actor.meshCatalog.parts?.length || 0) !== built.meshCatalog.parts.length)) {
+            const targetWinId = activeWin.id;
+            const targetActorId = actor.id;
+            const cat = built.meshCatalog;
+            queueMicrotask(() => {
+              if (!this._disposed) store.getState().syncActorMeshCatalog(targetWinId, targetActorId, cat);
+            });
+          }
         }
       } else if (actor.sourceKind === 'rigged' && actor.rigAssetId) {
         const sig = `rig:${actor.rigAssetId}`;
@@ -998,12 +1107,25 @@ export class AnimViewport3D {
             entry.loading = false;
             if (!rigData) return;
             entry.rigData = rigData;
+            entry.meshByPartKey = rigData.meshByPartKey || new Map();
+            entry.meshCatalog = rigData.meshCatalog || null;
             entry.restQuats.clear();
+            entry.restPositions.clear();
+            entry.restScales.clear();
             for (const bi of rigData.boneInfos || []) {
               entry.restQuats.set(bi.name, new THREE.Quaternion(...bi.restQuat));
             }
+            for (const [bName, bone] of rigData.boneByName?.entries() || []) {
+              if (!entry.restQuats.has(bName)) entry.restQuats.set(bName, bone.quaternion.clone());
+              entry.restPositions.set(bName, bone.position.clone());
+              entry.restScales.set(bName, bone.scale.clone());
+            }
             entry.group.add(rigData.root);
             this._buildBoneOverlayForEntry(entry, actor.id);
+            const curWin = this._getActiveAnimWindow();
+            if (curWin && rigData.meshCatalog && !actor.meshCatalog) {
+              store.getState().syncActorMeshCatalog(curWin.id, actor.id, rigData.meshCatalog);
+            }
             this._syncFromStore(store.getState());
           });
         }
@@ -1175,14 +1297,45 @@ export class AnimViewport3D {
             this._gizmoTargetMeta.boneName === bName;
           if (draggingThisBone) continue;
 
-          const qArr = pose[bName];
+          const rawPose = pose[bName];
+          const qArr = Array.isArray(rawPose) ? rawPose : rawPose?.q;
+          const pArr = rawPose && !Array.isArray(rawPose) ? rawPose.p : null;
+          const sArr = rawPose && !Array.isArray(rawPose) ? rawPose.s : null;
+
           if (Array.isArray(qArr) && qArr.length === 4) {
             bone.quaternion.set(qArr[0], qArr[1], qArr[2], qArr[3]).normalize();
           } else {
             const rq = entry.restQuats.get(bName);
             if (rq) bone.quaternion.copy(rq);
           }
+
+          if (Array.isArray(pArr) && pArr.length === 3) {
+            bone.position.set(pArr[0], pArr[1], pArr[2]);
+          } else {
+            const rp = entry.restPositions?.get(bName);
+            if (rp) bone.position.copy(rp);
+          }
+
+          if (Array.isArray(sArr) && sArr.length === 3) {
+            bone.scale.set(
+              Math.max(0.01, sArr[0]),
+              Math.max(0.01, sArr[1]),
+              Math.max(0.01, sArr[2])
+            );
+          } else {
+            const rs = entry.restScales?.get(bName);
+            if (rs) bone.scale.copy(rs);
+          }
         }
+      }
+
+      if (entry.meshByPartKey && entry.meshByPartKey.size > 0) {
+        applyActorMorphsAndVisibility(
+          entry.meshByPartKey,
+          entry.meshCatalog || actor.meshCatalog,
+          aEval.morphWeights,
+          aEval.hiddenMeshParts
+        );
       }
     }
 
@@ -1212,8 +1365,8 @@ export class AnimViewport3D {
 
       if (!draggingThisCam) {
         cEntry.gizmo.group.position.copy(cEntry.camera.position);
+        cEntry.gizmo.group.quaternion.copy(cEntry.camera.quaternion);
       }
-      cEntry.gizmo.group.quaternion.copy(cEntry.camera.quaternion);
     }
 
     // 6. Dynamic Lights
@@ -1388,6 +1541,11 @@ export class AnimViewport3D {
       this.orbit.update();
       this._syncingCameraFromOrbit = false;
       this.transform.camera = nextCam;
+    } else if (desiredCamId !== 'view' && !this._orbitDragging && !this._gizmoDragging) {
+      this._syncingCameraFromOrbit = true;
+      this.orbit.target.copy(nextTarget);
+      this.orbit.update();
+      this._syncingCameraFromOrbit = false;
     }
 
     // Hide camera gizmos when viewing through that exact camera
@@ -1407,8 +1565,8 @@ export class AnimViewport3D {
 
     let targetObj = null;
     let targetMeta = null;
-    let mode = win.gizmoMode || 'translate';
-    let space = 'world';
+    let mode = ['translate', 'rotate', 'scale'].includes(win.gizmoMode) ? win.gizmoMode : 'translate';
+    let space = mode === 'scale' ? 'local' : 'world';
 
     if (win.toolMode === 'pose' && win.selectedKind === 'actor' && win.selectedId && win.selectedBoneName) {
       const aEntry = this.actorEntries.get(win.selectedId);
@@ -1416,7 +1574,6 @@ export class AnimViewport3D {
       if (bone) {
         targetObj = bone;
         targetMeta = { kind: 'bone', id: win.selectedId, boneName: win.selectedBoneName };
-        mode = mode === 'scale' ? 'rotate' : mode === 'translate' ? 'rotate' : 'rotate';
         space = 'local';
       }
     } else if (win.selectedKind === 'actor' && win.selectedId) {
@@ -1430,7 +1587,8 @@ export class AnimViewport3D {
       if (cEntry) {
         targetObj = cEntry.gizmo.group;
         targetMeta = { kind: 'camera', id: win.selectedId };
-        mode = 'translate';
+        mode = mode === 'rotate' ? 'rotate' : 'translate';
+        space = mode === 'rotate' ? 'local' : 'world';
       }
     } else if (win.selectedKind === 'light' && win.selectedId) {
       const lEntry = this.lightEntries.get(win.selectedId);
@@ -1469,7 +1627,7 @@ export class AnimViewport3D {
     this._syncCamerasAndLightsStructure(sub);
 
     const evalFrame = state.animPlaying ? this._playbackFrame : Number(sub.timeline.currentFrame || 0);
-    const evalState = evaluateSubSceneAtFrame(sub, evalFrame);
+    const evalState = evaluateSubSceneAtFrame(sub, evalFrame, { useLiveEdits: !state.animPlaying });
     this._applyEvaluatedStateToScene(sub, evalState, true);
     this._syncActiveCameraAndGizmo(win, sub, evalState);
     this._applyRealtimeFX(sub, win);
@@ -1805,9 +1963,7 @@ export class AnimViewport3D {
             this._playbackFrame = this._playbackFrame % dur;
           } else {
             this._playbackFrame = dur;
-            state.updateActiveSubScene(win.id, (sc) => {
-              sc.timeline.currentFrame = dur;
-            });
+            state.setAnimCurrentFrame(win.id, dur);
             state.setAnimPlaying(false);
           }
         }

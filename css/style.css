@@ -2872,3 +2872,245 @@ body {
 .outliner-panel.is-collapsed > .panel-header {
   margin-bottom: 0;
 }
+
+/* ============================================================================
+   ANIMATION STUDIO UNDO/REDO BAR & MESH / BLENDSHAPE INSPECTOR
+   ============================================================================ */
+.anim-undo-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.anim-undo-row .btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.mesh-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mesh-viseme-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.mesh-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.mesh-preset-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  text-align: left;
+  min-width: 0;
+}
+
+.mesh-viseme-btn {
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 5px 2px;
+  gap: 1px;
+  min-height: 32px;
+}
+
+.mesh-preset-main {
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1.1;
+}
+
+.mesh-preset-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: rgba(229, 169, 60, 0.12);
+}
+
+.mesh-preset-btn.active {
+  border-color: #f472b6;
+  background: rgba(244, 114, 182, 0.18);
+  color: #fdf2f8;
+}
+
+.mesh-preset-btn.focused {
+  box-shadow: 0 0 0 1px rgba(244, 114, 182, 0.65);
+}
+
+.mesh-preset-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.mesh-preset-pct {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #fbcfe8;
+  flex-shrink: 0;
+}
+
+.mesh-preset-strength {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(244, 114, 182, 0.35);
+  background: rgba(244, 114, 182, 0.08);
+}
+
+.mesh-morph-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.mesh-morph-row {
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(10, 13, 19, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mesh-morph-row.active {
+  border-color: rgba(244, 114, 182, 0.45);
+  background: rgba(244, 114, 182, 0.09);
+}
+
+.mesh-morph-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mesh-morph-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mesh-morph-pill {
+  flex-shrink: 0;
+  min-width: 34px;
+  text-align: right;
+}
+
+.mesh-part-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.mesh-part-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(10, 13, 19, 0.52);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.mesh-part-row:hover {
+  border-color: var(--accent);
+}
+
+.mesh-part-row.is-hidden {
+  opacity: 0.48;
+  color: var(--text-muted);
+}
+
+.mesh-part-eye {
+  width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.mesh-part-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner-btn.is-live-dirty {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45);
+}
+
+.rc-range-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.rc-range-lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.rc-frame-inp {
+  width: 68px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-summary-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-summary-bar strong {
+  color: var(--text);
+}
+

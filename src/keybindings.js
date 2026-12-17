@@ -39,6 +39,8 @@ export const KEYBINDING_DEFS = [
   { id: 'anim.rotate', category: 'anim', label: 'Gizmo: Drehen', defaultBinding: { key: 'r', ctrl: false, shift: false, alt: false } },
   { id: 'anim.scale', category: 'anim', label: 'Gizmo: Skalieren', defaultBinding: { key: 's', ctrl: false, shift: false, alt: false } },
   { id: 'anim.takePhoto', category: 'anim', label: 'Foto aufnehmen (Foto-Kamera)', defaultBinding: { key: 'f12', ctrl: false, shift: false, alt: false } },
+  { id: 'anim.undo', category: 'anim', label: 'Rückgängig', defaultBinding: { key: 'z', ctrl: true, shift: false, alt: false } },
+  { id: 'anim.redo', category: 'anim', label: 'Wiederherstellen', defaultBinding: { key: 'y', ctrl: true, shift: false, alt: false } },
   { id: 'anim.delete', category: 'anim', label: 'Ausgewähltes Element löschen', defaultBinding: { key: 'delete', ctrl: false, shift: false, alt: false } }
 ];
 

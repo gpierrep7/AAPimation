@@ -66,6 +66,21 @@ function evaluateActorTransformKeys(keys, frame, fallback, interpMode) {
   };
 }
 
+function unpackBoneEntry(entry) {
+  if (!entry) return null;
+  if (Array.isArray(entry) && entry.length === 4) {
+    return { q: entry, p: null, s: null };
+  }
+  if (typeof entry === 'object') {
+    return {
+      q: Array.isArray(entry.q) && entry.q.length === 4 ? entry.q : null,
+      p: Array.isArray(entry.p) && entry.p.length === 3 ? entry.p : null,
+      s: Array.isArray(entry.s) && entry.s.length === 3 ? entry.s : null
+    };
+  }
+  return null;
+}
+
 function evaluatePoseKeys(keys, frame, fallbackPose, interpMode) {
   const pair = findSurroundingKeys(keys, frame);
   if (!pair) return fallbackPose || {};
@@ -78,15 +93,62 @@ function evaluatePoseKeys(keys, frame, fallbackPose, interpMode) {
   const allBones = new Set([...Object.keys(poseA), ...Object.keys(poseB)]);
   const out = {};
   for (const bn of allBones) {
-    const qa = poseA[bn];
-    const qb = poseB[bn];
-    if (qa && qb) {
-      out[bn] = slerpQuatArray(qa, qb, t);
-    } else if (qa) {
-      out[bn] = slerpQuatArray(qa, [0, 0, 0, 1], t);
-    } else if (qb) {
-      out[bn] = slerpQuatArray([0, 0, 0, 1], qb, t);
+    const a = unpackBoneEntry(poseA[bn]);
+    const b = unpackBoneEntry(poseB[bn]);
+    if (!a && !b) continue;
+
+    let q = null;
+    if (a?.q && b?.q) {
+      q = slerpQuatArray(a.q, b.q, t);
+    } else if (a?.q) {
+      q = slerpQuatArray(a.q, [0, 0, 0, 1], t);
+    } else if (b?.q) {
+      q = slerpQuatArray([0, 0, 0, 1], b.q, t);
     }
+
+    const p =
+      a?.p && b?.p
+        ? lerpArray(a.p, b.p, t)
+        : a?.p
+          ? a.p
+          : b?.p
+            ? b.p
+            : null;
+
+    const s =
+      a?.s && b?.s
+        ? lerpArray(a.s, b.s, t)
+        : a?.s
+          ? lerpArray(a.s, [1, 1, 1], t)
+          : b?.s
+            ? lerpArray([1, 1, 1], b.s, t)
+            : null;
+
+    if (p || s) {
+      out[bn] = { q, p, s };
+    } else if (q) {
+      out[bn] = q;
+    }
+  }
+  return out;
+}
+
+function evaluateMorphKeys(keys, frame, fallbackMorphs, interpMode) {
+  const pair = findSurroundingKeys(keys, frame);
+  if (!pair) return fallbackMorphs || {};
+  const t = applyEasing(pair.alpha, interpMode);
+  const mA = pair.a.value || {};
+  const mB = pair.b.value || {};
+  if (t <= 0) return mA;
+  if (t >= 1) return mB;
+
+  const allKeys = new Set([...Object.keys(mA), ...Object.keys(mB)]);
+  const out = {};
+  for (const k of allKeys) {
+    const vA = Number(mA[k]) || 0;
+    const vB = Number(mB[k]) || 0;
+    const v = vA + (vB - vA) * t;
+    if (v > 0.0005) out[k] = Math.min(1, v);
   }
   return out;
 }
@@ -165,65 +227,135 @@ export function resolveActiveCameraIdAtFrame(subScene, frame) {
   return chosen;
 }
 
+function cloneJson(v) {
+  return JSON.parse(JSON.stringify(v));
+}
+
+export function markTrackLiveEdit(subScene, trackKey) {
+  if (!subScene?.timeline || !trackKey) return;
+  const f = Math.round(subScene.timeline.currentFrame || 0);
+  if (!subScene.timeline.liveEdits || Math.round(subScene.timeline.liveEdits.frame) !== f) {
+    subScene.timeline.liveEdits = { frame: f, tracks: {} };
+  }
+  if (!subScene.timeline.liveEdits.tracks) {
+    subScene.timeline.liveEdits.tracks = {};
+  }
+  subScene.timeline.liveEdits.tracks[trackKey] = true;
+}
+
+export function clearTrackLiveEdit(subScene, trackKey = null) {
+  if (!subScene?.timeline?.liveEdits) return;
+  if (!trackKey) {
+    subScene.timeline.liveEdits = null;
+    return;
+  }
+  if (subScene.timeline.liveEdits.tracks) {
+    delete subScene.timeline.liveEdits.tracks[trackKey];
+    if (Object.keys(subScene.timeline.liveEdits.tracks).length === 0) {
+      subScene.timeline.liveEdits = null;
+    }
+  }
+}
+
+export function hasLiveTrackEdit(subScene, trackKey, frame = null) {
+  const le = subScene?.timeline?.liveEdits;
+  if (!le || !le.tracks) return false;
+  const targetF = frame === null ? Math.round(subScene?.timeline?.currentFrame || 0) : Math.round(frame);
+  if (Math.round(le.frame) !== targetF) return false;
+  return Boolean(le.tracks[trackKey]);
+}
+
 /**
  * Pure deterministic evaluator for any sub-scene at any frame (supports fractional frames too).
  * Used identically for live viewport scrubbing, playback, and frame-by-frame clip rendering.
+ * Pass `{ useLiveEdits: true }` ONLY in paused live-editing previews so unkeyed edits on the
+ * current frame stay visible instead of snapping back to earlier keyframes.
  */
-export function evaluateSubSceneAtFrame(subScene, frame) {
+export function evaluateSubSceneAtFrame(subScene, frame, opts = {}) {
   const tl = subScene?.timeline || {};
   const kf = tl.keyframes || {};
   const interp = tl.interpolation || 'smooth';
+  const useLiveEdits = Boolean(opts?.useLiveEdits);
+  const live = useLiveEdits ? tl.liveEdits : null;
+  const liveActive = Boolean(live && live.tracks && Math.round(frame) === Math.round(live.frame));
+  const useLive = (trackKey) => Boolean(liveActive && live.tracks[trackKey]);
 
   const actors = {};
   for (const actor of subScene.actors || []) {
-    const trKeys = kf[`actor:${actor.id}:transform`];
-    const poseKeys = kf[`actor:${actor.id}:pose`];
-    const tr = evaluateActorTransformKeys(
-      trKeys,
-      frame,
-      { position: actor.position, rotation: actor.rotation, scale: actor.scale },
-      interp
-    );
-    const pose = evaluatePoseKeys(poseKeys, frame, actor.bonePose || {}, interp);
+    const trKey = `actor:${actor.id}:transform`;
+    const poseKey = `actor:${actor.id}:pose`;
+    const morphKey = `actor:${actor.id}:morph`;
+    const trKeys = kf[trKey];
+    const poseKeys = kf[poseKey];
+    const morphKeys = kf[morphKey];
+
+    const tr = useLive(trKey)
+      ? { position: actor.position, rotation: actor.rotation, scale: actor.scale }
+      : evaluateActorTransformKeys(
+          trKeys,
+          frame,
+          { position: actor.position, rotation: actor.rotation, scale: actor.scale },
+          interp
+        );
+    const pose = useLive(poseKey)
+      ? actor.bonePose || {}
+      : evaluatePoseKeys(poseKeys, frame, actor.bonePose || {}, interp);
+    const morphWeights = useLive(morphKey)
+      ? actor.morphWeights || {}
+      : evaluateMorphKeys(morphKeys, frame, actor.morphWeights || {}, interp);
+
     actors[actor.id] = {
       position: tr.position,
       rotation: tr.rotation,
       scale: tr.scale,
       bonePose: pose,
+      morphWeights,
+      hiddenMeshParts: Array.isArray(actor.hiddenMeshParts) ? actor.hiddenMeshParts : [],
       visible: actor.visible !== false
     };
   }
 
   const cameras = {};
   for (const cam of subScene.cameras || []) {
-    const camKeys = kf[`camera:${cam.id}`];
-    const cVal = evaluateCameraKeys(
-      camKeys,
-      frame,
-      { position: cam.position, target: cam.target, fov: cam.fov, roll: cam.roll || 0 },
-      interp
-    );
+    const camKey = `camera:${cam.id}`;
+    const camKeys = kf[camKey];
+    const cVal = useLive(camKey)
+      ? { position: cam.position, target: cam.target, fov: cam.fov, roll: cam.roll || 0 }
+      : evaluateCameraKeys(
+          camKeys,
+          frame,
+          { position: cam.position, target: cam.target, fov: cam.fov, roll: cam.roll || 0 },
+          interp
+        );
     cameras[cam.id] = cVal;
   }
 
   const lights = {};
   for (const lgt of subScene.lights || []) {
-    const lKeys = kf[`light:${lgt.id}`];
-    const lVal = evaluateLightKeys(
-      lKeys,
-      frame,
-      { position: lgt.position, target: lgt.target, intensity: lgt.intensity, color: lgt.color },
-      interp
-    );
+    const lKey = `light:${lgt.id}`;
+    const lKeys = kf[lKey];
+    const lVal = useLive(lKey)
+      ? { position: lgt.position, target: lgt.target, intensity: lgt.intensity, color: lgt.color }
+      : evaluateLightKeys(
+          lKeys,
+          frame,
+          { position: lgt.position, target: lgt.target, intensity: lgt.intensity, color: lgt.color },
+          interp
+        );
     lights[lgt.id] = lVal;
   }
 
-  const globalLight = evaluateGlobalLightKeys(
-    kf.globalLight,
-    frame,
-    subScene.globalLight,
-    interp
-  );
+  const globalLight = useLive('globalLight')
+    ? {
+        enabled: subScene.globalLight?.enabled !== false,
+        sunAzimuth: subScene.globalLight?.sunAzimuth ?? 42,
+        sunElevation: subScene.globalLight?.sunElevation ?? 52,
+        sunIntensity: subScene.globalLight?.sunIntensity ?? 1.3,
+        sunColor: subScene.globalLight?.sunColor || '#fff8ec',
+        ambientIntensity: subScene.globalLight?.ambientIntensity ?? 0.52,
+        hemiIntensity: subScene.globalLight?.hemiIntensity ?? 0.42
+      }
+    : evaluateGlobalLightKeys(kf.globalLight, frame, subScene.globalLight, interp);
 
   const activeCutCameraId = resolveActiveCameraIdAtFrame(subScene, frame);
 
@@ -236,6 +368,52 @@ export function evaluateSubSceneAtFrame(subScene, frame) {
     globalLight,
     activeCutCameraId
   };
+}
+
+/**
+ * Synchronizes all editable working properties of a sub-scene to the pure keyframe-evaluated
+ * state at `frame` and clears any unkeyed live-edit staging from previous frames.
+ */
+export function syncSubSceneWorkingStateToFrame(subScene, frame) {
+  if (!subScene || !subScene.timeline) return;
+  const dur = Math.max(1, Number(subScene.timeline.durationFrames) || 120);
+  const clamped = Math.max(0, Math.min(dur, Math.round(Number(frame) || 0)));
+  subScene.timeline.currentFrame = clamped;
+  subScene.timeline.liveEdits = null;
+
+  const evalState = evaluateSubSceneAtFrame(subScene, clamped, { useLiveEdits: false });
+
+  for (const actor of subScene.actors || []) {
+    const aEval = evalState.actors?.[actor.id];
+    if (!aEval) continue;
+    actor.position = [...aEval.position];
+    actor.rotation = [...aEval.rotation];
+    actor.scale = [...aEval.scale];
+    actor.bonePose = cloneJson(aEval.bonePose || {});
+    actor.morphWeights = cloneJson(aEval.morphWeights || {});
+  }
+
+  for (const cam of subScene.cameras || []) {
+    const cEval = evalState.cameras?.[cam.id];
+    if (!cEval) continue;
+    cam.position = [...cEval.position];
+    cam.target = [...cEval.target];
+    cam.fov = cEval.fov;
+    cam.roll = cEval.roll || 0;
+  }
+
+  for (const lgt of subScene.lights || []) {
+    const lEval = evalState.lights?.[lgt.id];
+    if (!lEval) continue;
+    lgt.position = [...lEval.position];
+    lgt.target = [...lEval.target];
+    lgt.intensity = lEval.intensity;
+    lgt.color = lEval.color;
+  }
+
+  if (subScene.globalLight && evalState.globalLight) {
+    Object.assign(subScene.globalLight, evalState.globalLight);
+  }
 }
 
 export function formatTimecode(frame, fps = 24) {

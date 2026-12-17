@@ -9,6 +9,11 @@ import {
   createAnimLight,
   buildPoseMapFromPreset
 } from './anim/animState.js';
+import {
+  markTrackLiveEdit,
+  clearTrackLiveEdit,
+  syncSubSceneWorkingStateToFrame
+} from './anim/animEvaluator.js';
 
 import {
   loadSavedKeybindings,
@@ -22,6 +27,7 @@ const CUSTOM_TEXTURES_KEY = 'aapimation_custom_textures_v1';
 const CUSTOM_STICKERS_KEY = 'aapimation_custom_stickers_v1';
 const FILE_SETTINGS_KEY = 'aapimation_file_settings_v1';
 const MAX_HISTORY = 60;
+const MAX_ANIM_HISTORY = 50;
 
 export const DEFAULT_FILE_SETTINGS = {
   savePath: '',
@@ -810,7 +816,10 @@ export const store = createStore((set, get) => ({
     }));
   },
 
-  updateActiveSubScene(winId, updaterFn) {
+  updateActiveSubScene(winId, updaterFn, opts = {}) {
+    if (opts.recordHistory) {
+      get().pushAnimHistory(winId);
+    }
     set((s) => ({
       windows: s.windows.map((w) => {
         if (w.id !== winId || w.kind !== 'animation') return w;
@@ -825,10 +834,119 @@ export const store = createStore((set, get) => ({
     }));
   },
 
+  pushAnimHistory(winId = null) {
+    const s = get();
+    const targetId = winId || s.activeWindowId;
+    const win = s.windows.find((w) => w.id === targetId && w.kind === 'animation');
+    if (!win) return;
+    const snap = {
+      subScenes: deepClone(win.subScenes || []),
+      activeSubSceneId: win.activeSubSceneId,
+      selectedKind: win.selectedKind,
+      selectedId: win.selectedId,
+      selectedBoneName: win.selectedBoneName
+    };
+    set((st) => ({
+      windows: st.windows.map((w) => {
+        if (w.id !== targetId || w.kind !== 'animation') return w;
+        const nextPast = [...(w.past || []), snap];
+        if (nextPast.length > MAX_ANIM_HISTORY) nextPast.shift();
+        return { ...w, past: nextPast, future: [] };
+      })
+    }));
+  },
+
+  undoAnim(winId = null) {
+    const s = get();
+    const targetId = winId || s.activeWindowId;
+    const win = s.windows.find((w) => w.id === targetId && w.kind === 'animation');
+    if (!win) return;
+    const past = win.past || [];
+    if (past.length === 0) {
+      get().showToast('Nichts zum Rückgängigmachen', 'muted');
+      return;
+    }
+    const prev = past[past.length - 1];
+    const currentSnap = {
+      subScenes: deepClone(win.subScenes || []),
+      activeSubSceneId: win.activeSubSceneId,
+      selectedKind: win.selectedKind,
+      selectedId: win.selectedId,
+      selectedBoneName: win.selectedBoneName
+    };
+    const nextPast = past.slice(0, -1);
+    const nextFuture = [currentSnap, ...(win.future || [])].slice(0, MAX_ANIM_HISTORY);
+    set((st) => ({
+      animPlaying: false,
+      windows: st.windows.map((w) => {
+        if (w.id !== targetId || w.kind !== 'animation') return w;
+        const restoredSubs = deepClone(prev.subScenes || w.subScenes);
+        const validSubId = restoredSubs.some((sc) => sc.id === prev.activeSubSceneId)
+          ? prev.activeSubSceneId
+          : restoredSubs[0]?.id;
+        return {
+          ...w,
+          subScenes: restoredSubs,
+          activeSubSceneId: validSubId,
+          selectedKind: prev.selectedKind,
+          selectedId: prev.selectedId,
+          selectedBoneName: prev.selectedBoneName,
+          past: nextPast,
+          future: nextFuture
+        };
+      })
+    }));
+    get().showToast('Rückgängig (Strg+Z)', 'info');
+  },
+
+  redoAnim(winId = null) {
+    const s = get();
+    const targetId = winId || s.activeWindowId;
+    const win = s.windows.find((w) => w.id === targetId && w.kind === 'animation');
+    if (!win) return;
+    const future = win.future || [];
+    if (future.length === 0) {
+      get().showToast('Nichts zum Wiederherstellen', 'muted');
+      return;
+    }
+    const next = future[0];
+    const currentSnap = {
+      subScenes: deepClone(win.subScenes || []),
+      activeSubSceneId: win.activeSubSceneId,
+      selectedKind: win.selectedKind,
+      selectedId: win.selectedId,
+      selectedBoneName: win.selectedBoneName
+    };
+    const nextFuture = future.slice(1);
+    const nextPast = [...(win.past || []), currentSnap].slice(-MAX_ANIM_HISTORY);
+    set((st) => ({
+      animPlaying: false,
+      windows: st.windows.map((w) => {
+        if (w.id !== targetId || w.kind !== 'animation') return w;
+        const restoredSubs = deepClone(next.subScenes || w.subScenes);
+        const validSubId = restoredSubs.some((sc) => sc.id === next.activeSubSceneId)
+          ? next.activeSubSceneId
+          : restoredSubs[0]?.id;
+        return {
+          ...w,
+          subScenes: restoredSubs,
+          activeSubSceneId: validSubId,
+          selectedKind: next.selectedKind,
+          selectedId: next.selectedId,
+          selectedBoneName: next.selectedBoneName,
+          past: nextPast,
+          future: nextFuture
+        };
+      })
+    }));
+    get().showToast('Wiederhergestellt (Strg+Y)', 'info');
+  },
+
   addAnimSubScene(winId, customTitle = null) {
     const s = get();
     const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
     if (!win) return;
+    get().pushAnimHistory(winId);
     const nextTitle = customTitle || `Unterszene ${win.subScenes.length + 1}`;
     const newSub = createSubScene(nextTitle);
     get().updateAnimWindow(winId, (w) => ({
@@ -850,12 +968,23 @@ export const store = createStore((set, get) => ({
     if (!win || win.activeSubSceneId === subSceneId) return;
     const target = win.subScenes.find((sc) => sc.id === subSceneId);
     if (!target) return;
-    get().updateAnimWindow(winId, {
-      activeSubSceneId: target.id,
-      activeViewCameraId: 'view',
-      selectedKind: target.actors[0] ? 'actor' : 'camera',
-      selectedId: target.actors[0]?.id || target.cameras[0]?.id || null,
-      selectedBoneName: null
+    get().updateAnimWindow(winId, (w) => {
+      const nextSubScenes = (w.subScenes || []).map((sc) => {
+        if (sc.id !== subSceneId) return sc;
+        const nextSub = deepClone(sc);
+        syncSubSceneWorkingStateToFrame(nextSub, nextSub.timeline?.currentFrame || 0);
+        return nextSub;
+      });
+      const syncedTarget = nextSubScenes.find((sc) => sc.id === subSceneId) || target;
+      return {
+        ...w,
+        subScenes: nextSubScenes,
+        activeSubSceneId: syncedTarget.id,
+        activeViewCameraId: 'view',
+        selectedKind: syncedTarget.actors[0] ? 'actor' : 'camera',
+        selectedId: syncedTarget.actors[0]?.id || syncedTarget.cameras[0]?.id || null,
+        selectedBoneName: null
+      };
     });
     set({ animPlaying: false });
   },
@@ -866,6 +995,7 @@ export const store = createStore((set, get) => ({
     if (!win) return;
     const src = win.subScenes.find((sc) => sc.id === subSceneId);
     if (!src) return;
+    get().pushAnimHistory(winId);
     const copy = deepClone(src);
     copy.id = nextAnimId('sub');
     copy.title = `${src.title} Kopie`;
@@ -883,6 +1013,7 @@ export const store = createStore((set, get) => ({
   renameAnimSubScene(winId, subSceneId, newTitle) {
     const clean = String(newTitle || '').trim();
     if (!clean) return;
+    get().pushAnimHistory(winId);
     get().updateAnimWindow(winId, (w) => ({
       ...w,
       subScenes: w.subScenes.map((sc) => (sc.id === subSceneId ? { ...sc, title: clean } : sc))
@@ -896,6 +1027,7 @@ export const store = createStore((set, get) => ({
       get().showToast('Mindestens eine Unterszene muss erhalten bleiben', 'muted');
       return;
     }
+    get().pushAnimHistory(winId);
     const nextSubs = win.subScenes.filter((sc) => sc.id !== subSceneId);
     const nextActive = nextSubs[0];
     get().updateAnimWindow(winId, {
@@ -912,6 +1044,7 @@ export const store = createStore((set, get) => ({
 
   addModelObjectToAnim(winId, modelObj) {
     if (!modelObj) return null;
+    get().pushAnimHistory(winId);
     const actorId = nextAnimId('act');
     const actor = {
       id: actorId,
@@ -921,6 +1054,9 @@ export const store = createStore((set, get) => ({
       rigAssetId: null,
       boneInfos: [],
       hasBones: false,
+      meshCatalog: null,
+      morphWeights: {},
+      hiddenMeshParts: [],
       visible: true,
       position: [...(modelObj.position || [0, 0, 0])],
       rotation: [...(modelObj.rotation || [0, 0, 0])],
@@ -943,6 +1079,7 @@ export const store = createStore((set, get) => ({
 
   addRiggedActorToAnim(winId, rigInfo) {
     if (!rigInfo) return null;
+    get().pushAnimHistory(winId);
     const actorId = nextAnimId('act');
     const actor = {
       id: actorId,
@@ -953,6 +1090,9 @@ export const store = createStore((set, get) => ({
       format: rigInfo.format,
       boneInfos: rigInfo.boneInfos || [],
       hasBones: Boolean(rigInfo.hasBones),
+      meshCatalog: rigInfo.meshCatalog ? deepClone(rigInfo.meshCatalog) : null,
+      morphWeights: {},
+      hiddenMeshParts: [],
       visible: true,
       position: [0, 0, 0],
       rotation: [0, 0, 0],
@@ -969,8 +1109,10 @@ export const store = createStore((set, get) => ({
       toolMode: rigInfo.hasBones ? 'pose' : 'object',
       rightTab: 'inspector'
     });
-    const boneNote = rigInfo.hasBones ? ` · ${rigInfo.boneInfos.length} Knochen erkannt` : '';
-    get().showToast(`Importiert: „${actor.name}“ (${rigInfo.format}${boneNote})`, 'success');
+    const boneNote = rigInfo.hasBones ? ` · ${rigInfo.boneInfos.length} Knochen` : '';
+    const morphCount = rigInfo.meshCatalog?.morphs?.length || 0;
+    const morphNote = morphCount > 0 ? ` · ${morphCount} Blendshapes` : '';
+    get().showToast(`Importiert: „${actor.name}“ (${rigInfo.format}${boneNote}${morphNote})`, 'success');
     return actor;
   },
 
@@ -979,6 +1121,7 @@ export const store = createStore((set, get) => ({
     const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
     const sub = get().getActiveSubScene(win);
     if (!sub) return null;
+    get().pushAnimHistory(winId);
     const camNum = sub.cameras.length + 1;
     const colors = ['#38bdf8', '#a78bfa', '#4ade80', '#fb7185', '#f59e0b'];
     const cam = createAnimCamera(customName || `Kamera ${camNum}`, {
@@ -1006,6 +1149,7 @@ export const store = createStore((set, get) => ({
     const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
     const sub = get().getActiveSubScene(win);
     if (!sub) return null;
+    get().pushAnimHistory(winId);
     const lgt = createAnimLight(type, sub.lights);
     get().updateActiveSubScene(winId, (sc) => {
       sc.lights.push(lgt);
@@ -1033,12 +1177,14 @@ export const store = createStore((set, get) => ({
         return;
       }
     }
+    get().pushAnimHistory(winId);
 
     get().updateActiveSubScene(winId, (sc) => {
       if (kind === 'actor') {
         sc.actors = sc.actors.filter((a) => a.id !== itemId);
         delete sc.timeline.keyframes[`actor:${itemId}:transform`];
         delete sc.timeline.keyframes[`actor:${itemId}:pose`];
+        delete sc.timeline.keyframes[`actor:${itemId}:morph`];
       } else if (kind === 'camera') {
         sc.cameras = sc.cameras.filter((c) => c.id !== itemId);
         delete sc.timeline.keyframes[`camera:${itemId}`];
@@ -1062,7 +1208,14 @@ export const store = createStore((set, get) => ({
     get().showToast('Element entfernt', 'info');
   },
 
-  setAnimKeyframe(winId, trackKey, frame, value) {
+  setAnimCurrentFrame(winId, frame) {
+    get().updateActiveSubScene(winId, (sc) => {
+      syncSubSceneWorkingStateToFrame(sc, frame);
+    });
+  },
+
+  setAnimKeyframe(winId, trackKey, frame, value, opts = {}) {
+    if (!opts.skipHistory) get().pushAnimHistory(winId);
     const f = Math.max(0, Math.round(Number(frame) || 0));
     get().updateActiveSubScene(winId, (sc) => {
       const list = sc.timeline.keyframes[trackKey] || [];
@@ -1070,10 +1223,12 @@ export const store = createStore((set, get) => ({
       filtered.push({ frame: f, value: deepClone(value) });
       filtered.sort((a, b) => a.frame - b.frame);
       sc.timeline.keyframes[trackKey] = filtered;
+      clearTrackLiveEdit(sc, trackKey);
     });
   },
 
   deleteAnimKeyframe(winId, trackKey, frame) {
+    get().pushAnimHistory(winId);
     const f = Math.round(Number(frame) || 0);
     get().updateActiveSubScene(winId, (sc) => {
       if (!sc.timeline.keyframes[trackKey]) return;
@@ -1081,10 +1236,12 @@ export const store = createStore((set, get) => ({
       if (sc.timeline.keyframes[trackKey].length === 0) {
         delete sc.timeline.keyframes[trackKey];
       }
+      syncSubSceneWorkingStateToFrame(sc, sc.timeline.currentFrame || 0);
     });
   },
 
   addAnimCameraCut(winId, frame, cameraId) {
+    get().pushAnimHistory(winId);
     const f = Math.max(0, Math.round(Number(frame) || 0));
     get().updateActiveSubScene(winId, (sc) => {
       const filtered = sc.timeline.cameraCuts.filter((c) => c.frame !== f);
@@ -1101,6 +1258,7 @@ export const store = createStore((set, get) => ({
       get().showToast('Der Start-Schnitt bei Frame 0 bleibt bestehen', 'muted');
       return;
     }
+    get().pushAnimHistory(winId);
     get().updateActiveSubScene(winId, (sc) => {
       sc.timeline.cameraCuts = sc.timeline.cameraCuts.filter((c) => c.frame !== f);
     });
@@ -1116,13 +1274,23 @@ export const store = createStore((set, get) => ({
     if (win.selectedKind === 'actor' && win.selectedId) {
       const actor = sub.actors.find((a) => a.id === win.selectedId);
       if (!actor) return;
-      get().setAnimKeyframe(winId, `actor:${actor.id}:transform`, f, {
-        position: [...actor.position],
-        rotation: [...actor.rotation],
-        scale: [...actor.scale]
-      });
+      get().pushAnimHistory(winId);
+      get().setAnimKeyframe(
+        winId,
+        `actor:${actor.id}:transform`,
+        f,
+        {
+          position: [...actor.position],
+          rotation: [...actor.rotation],
+          scale: [...actor.scale]
+        },
+        { skipHistory: true }
+      );
       if (actor.hasBones) {
-        get().setAnimKeyframe(winId, `actor:${actor.id}:pose`, f, { ...(actor.bonePose || {}) });
+        get().setAnimKeyframe(winId, `actor:${actor.id}:pose`, f, deepClone(actor.bonePose || {}), { skipHistory: true });
+      }
+      if ((actor.meshCatalog?.morphs?.length || 0) > 0 || Object.keys(actor.morphWeights || {}).length > 0) {
+        get().setAnimKeyframe(winId, `actor:${actor.id}:morph`, f, deepClone(actor.morphWeights || {}), { skipHistory: true });
       }
       get().showToast(`Keyframe für „${actor.name}“ bei Frame ${f} gesetzt`, 'success');
     } else if (win.selectedKind === 'camera' && win.selectedId) {
@@ -1148,6 +1316,117 @@ export const store = createStore((set, get) => ({
     } else {
       get().showToast('Bitte zuerst ein Objekt, eine Kamera oder ein Licht auswählen', 'muted');
     }
+  },
+
+  recordActorMorphKeyframe(winId, actorId) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    const sub = get().getActiveSubScene(win);
+    if (!win || !sub) return;
+    const actor = sub.actors.find((a) => a.id === actorId);
+    if (!actor) return;
+    const f = Math.round(sub.timeline.currentFrame || 0);
+    get().setAnimKeyframe(winId, `actor:${actor.id}:morph`, f, deepClone(actor.morphWeights || {}));
+    get().showToast(`Mimik-Keyframe für „${actor.name}“ bei Frame ${f} gesetzt`, 'success');
+  },
+
+  setActorMorphWeight(winId, actorId, morphKey, weight, opts = {}) {
+    if (!morphKey) return;
+    const clamped = Math.max(0, Math.min(1, Number(weight) || 0));
+    if (opts.recordHistory) get().pushAnimHistory(winId);
+    get().updateActiveSubScene(winId, (sc, w) => {
+      const actor = sc.actors.find((a) => a.id === actorId);
+      if (!actor) return;
+      if (!actor.morphWeights) actor.morphWeights = {};
+      if (clamped <= 0.0005) {
+        delete actor.morphWeights[morphKey];
+      } else {
+        actor.morphWeights[morphKey] = Number(clamped.toFixed(4));
+      }
+      const key = `actor:${actor.id}:morph`;
+      if (w.autoKey) {
+        const f = Math.round(sc.timeline.currentFrame || 0);
+        const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+        list.push({ frame: f, value: deepClone(actor.morphWeights) });
+        list.sort((a, b) => a.frame - b.frame);
+        sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
+      }
+    });
+  },
+
+  setActorMorphWeightsBatch(winId, actorId, patch, opts = {}) {
+    if (!opts.skipHistory) get().pushAnimHistory(winId);
+    get().updateActiveSubScene(winId, (sc, w) => {
+      const actor = sc.actors.find((a) => a.id === actorId);
+      if (!actor) return;
+      const nextWeights = opts.replaceAll ? {} : { ...(actor.morphWeights || {}) };
+      if (patch && typeof patch === 'object') {
+        for (const [k, raw] of Object.entries(patch)) {
+          const clamped = Math.max(0, Math.min(1, Number(raw) || 0));
+          if (clamped <= 0.0005) delete nextWeights[k];
+          else nextWeights[k] = Number(clamped.toFixed(4));
+        }
+      }
+      actor.morphWeights = nextWeights;
+      const key = `actor:${actor.id}:morph`;
+      if (w.autoKey) {
+        const f = Math.round(sc.timeline.currentFrame || 0);
+        const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+        list.push({ frame: f, value: deepClone(actor.morphWeights) });
+        list.sort((a, b) => a.frame - b.frame);
+        sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
+      }
+    });
+  },
+
+  toggleActorMeshPart(winId, actorId, partKey) {
+    if (!partKey) return;
+    get().pushAnimHistory(winId);
+    get().updateActiveSubScene(winId, (sc) => {
+      const actor = sc.actors.find((a) => a.id === actorId);
+      if (!actor) return;
+      const list = Array.isArray(actor.hiddenMeshParts) ? [...actor.hiddenMeshParts] : [];
+      const idx = list.indexOf(partKey);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(partKey);
+      actor.hiddenMeshParts = list;
+    });
+  },
+
+  showAllActorMeshParts(winId, actorId) {
+    get().pushAnimHistory(winId);
+    get().updateActiveSubScene(winId, (sc) => {
+      const actor = sc.actors.find((a) => a.id === actorId);
+      if (!actor) return;
+      actor.hiddenMeshParts = [];
+    });
+  },
+
+  syncActorMeshCatalog(winId, actorId, meshCatalog) {
+    if (!meshCatalog) return;
+    set((s) => ({
+      windows: s.windows.map((w) => {
+        if (w.id !== winId || w.kind !== 'animation') return w;
+        return {
+          ...w,
+          subScenes: w.subScenes.map((sc) => {
+            if (!sc.actors.some((a) => a.id === actorId)) return sc;
+            return {
+              ...sc,
+              actors: sc.actors.map((a) =>
+                a.id === actorId ? { ...a, meshCatalog: deepClone(meshCatalog) } : a
+              )
+            };
+          })
+        };
+      })
+    }));
   },
 
   recordGlobalLightKeyframe(winId) {
@@ -1178,17 +1457,63 @@ export const store = createStore((set, get) => ({
       if (!actor) return;
       if (!actor.bonePose) actor.bonePose = {};
       if (quatArray) {
-        actor.bonePose[boneName] = quatArray.map((n) => Number(n.toFixed(5)));
+        const cleanQ = quatArray.map((n) => Number(n.toFixed(5)));
+        const prev = actor.bonePose[boneName];
+        if (prev && !Array.isArray(prev) && typeof prev === 'object' && (prev.p || prev.s)) {
+          actor.bonePose[boneName] = { ...prev, q: cleanQ };
+        } else {
+          actor.bonePose[boneName] = cleanQ;
+        }
       } else {
         delete actor.bonePose[boneName];
       }
+      const key = `actor:${actor.id}:pose`;
       if (win.autoKey) {
         const f = Math.round(sc.timeline.currentFrame || 0);
-        const key = `actor:${actor.id}:pose`;
         const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
         list.push({ frame: f, value: deepClone(actor.bonePose) });
         list.sort((a, b) => a.frame - b.frame);
         sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
+      }
+    });
+  },
+
+  setActorBoneTransform(winId, actorId, boneName, transformObj) {
+    const s = get();
+    const win = s.windows.find((w) => w.id === winId && w.kind === 'animation');
+    if (!win) return;
+    get().updateActiveSubScene(winId, (sc) => {
+      const actor = sc.actors.find((a) => a.id === actorId);
+      if (!actor) return;
+      if (!actor.bonePose) actor.bonePose = {};
+      if (!transformObj) {
+        delete actor.bonePose[boneName];
+      } else {
+        const nextEntry = {};
+        if (Array.isArray(transformObj.q) && transformObj.q.length === 4) {
+          nextEntry.q = transformObj.q.map((n) => Number(n.toFixed(5)));
+        }
+        if (Array.isArray(transformObj.p) && transformObj.p.length === 3) {
+          nextEntry.p = transformObj.p.map((n) => Number(n.toFixed(4)));
+        }
+        if (Array.isArray(transformObj.s) && transformObj.s.length === 3) {
+          nextEntry.s = transformObj.s.map((n) => Number(Math.max(0.01, n).toFixed(4)));
+        }
+        actor.bonePose[boneName] = nextEntry;
+      }
+      const key = `actor:${actor.id}:pose`;
+      if (win.autoKey) {
+        const f = Math.round(sc.timeline.currentFrame || 0);
+        const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+        list.push({ frame: f, value: deepClone(actor.bonePose) });
+        list.sort((a, b) => a.frame - b.frame);
+        sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
       }
     });
   },
@@ -1200,18 +1525,22 @@ export const store = createStore((set, get) => ({
     if (!win || !sub) return;
     const actor = sub.actors.find((a) => a.id === actorId);
     if (!actor || !actor.hasBones) return;
+    get().pushAnimHistory(winId);
     const poseMap = buildPoseMapFromPreset(presetId, actor.boneInfos || []);
     get().updateActiveSubScene(winId, (sc) => {
       const target = sc.actors.find((a) => a.id === actorId);
       if (!target) return;
       target.bonePose = poseMap;
+      const key = `actor:${target.id}:pose`;
       if (win.autoKey) {
         const f = Math.round(sc.timeline.currentFrame || 0);
-        const key = `actor:${target.id}:pose`;
         const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
         list.push({ frame: f, value: deepClone(poseMap) });
         list.sort((a, b) => a.frame - b.frame);
         sc.timeline.keyframes[key] = list;
+        clearTrackLiveEdit(sc, key);
+      } else {
+        markTrackLiveEdit(sc, key);
       }
     });
     get().showToast(`Start-Pose angewendet`, 'success');
@@ -1328,6 +1657,11 @@ export const store = createStore((set, get) => ({
   },
 
   undo() {
+    const activeWin = get().getActiveWindow();
+    if (activeWin?.kind === 'animation') {
+      get().undoAnim(activeWin.id);
+      return;
+    }
     const { past, future, objects, selectedId } = get();
     if (past.length === 0) {
       get().showToast('Nichts zum Rückgängigmachen', 'muted');
@@ -1348,6 +1682,11 @@ export const store = createStore((set, get) => ({
   },
 
   redo() {
+    const activeWin = get().getActiveWindow();
+    if (activeWin?.kind === 'animation') {
+      get().redoAnim(activeWin.id);
+      return;
+    }
     const { past, future, objects, selectedId } = get();
     if (future.length === 0) {
       get().showToast('Nichts zum Wiederherstellen', 'muted');
@@ -1786,9 +2125,14 @@ export const store = createStore((set, get) => ({
 
     const sanitizeWindowForSave = (win) => {
       const copy = deepClone(win);
-      if (copy.kind === 'model') {
+      if (copy.kind === 'model' || copy.kind === 'animation') {
         copy.past = [];
         copy.future = [];
+      }
+      if (copy.kind === 'animation' && Array.isArray(copy.subScenes)) {
+        for (const sc of copy.subScenes) {
+          if (sc.timeline) sc.timeline.liveEdits = null;
+        }
       }
       return copy;
     };
@@ -1940,6 +2284,11 @@ export const store = createStore((set, get) => ({
             sc.timeline = { fps: 24, durationFrames: 120, currentFrame: 0, loop: true, cameraCuts: [], keyframes: {} };
           }
           if (!sc.timeline.keyframes) sc.timeline.keyframes = {};
+          sc.timeline.liveEdits = null;
+          for (const actor of sc.actors || []) {
+            if (!actor.morphWeights || typeof actor.morphWeights !== 'object') actor.morphWeights = {};
+            if (!Array.isArray(actor.hiddenMeshParts)) actor.hiddenMeshParts = [];
+          }
         }
         w.activeSubSceneId = w.subScenes.some((sc) => sc.id === w.activeSubSceneId)
           ? w.activeSubSceneId
@@ -1948,6 +2297,8 @@ export const store = createStore((set, get) => ({
         w.toolMode = w.toolMode || 'object';
         w.gizmoMode = w.gizmoMode || 'translate';
         w.rightTab = w.rightTab || 'inspector';
+        w.past = [];
+        w.future = [];
       }
       return w;
     };

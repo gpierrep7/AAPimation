@@ -9,9 +9,16 @@ import {
   PHOTO_RES_TIERS,
   computePhotoResolution,
   createDefaultPhotoConfig,
-  getFriendlyBoneLabel
+  getFriendlyBoneLabel,
+  MESH_EXPRESSION_PRESETS
 } from './animState.js';
-import { formatTimecode } from './animEvaluator.js';
+import {
+  formatTimecode,
+  evaluateSubSceneAtFrame,
+  markTrackLiveEdit,
+  clearTrackLiveEdit,
+  hasLiveTrackEdit
+} from './animEvaluator.js';
 import { renderProceduralSkyboxCanvas } from './skyboxEngine.js';
 import { renderAnimationClip } from './clipRenderer.js';
 
@@ -71,9 +78,19 @@ export function initAnimUI(els, callbacks) {
   } = callbacks;
 
   let boneSearchFilter = '';
+  let morphSearchFilter = '';
+  let morphOnlyActive = false;
+  let activeMeshPresetId = null;
   let renderAbortCtrl = null;
   let isRenderingClip = false;
   let editingSubSceneId = null;
+
+  function armSliderUndo(el, winId) {
+    if (!el) return;
+    el.addEventListener('pointerdown', () => {
+      store.getState().pushAnimHistory(winId);
+    });
+  }
 
   function getActiveContext(state = store.getState()) {
     const win = state.getActiveWindow();
@@ -140,10 +157,6 @@ export function initAnimUI(els, callbacks) {
             .join('')}
           <button type="button" id="anim-add-sub" class="hud-pill" title="Neue Unterszene erstellen">+ Unterszene</button>
         </div>
-
-        <button type="button" id="anim-open-render" class="btn btn-primary btn-compact" title="Animations-Clip als Video oder PNG-Sequenz rendern">
-          🎬 Clip rendern
-        </button>
       </div>
 
       <div class="anim-camera-row">
@@ -230,10 +243,6 @@ export function initAnimUI(els, callbacks) {
       store.getState().addAnimSubScene(win.id);
     });
 
-    hudTopEl.querySelector('#anim-open-render')?.addEventListener('click', () => {
-      store.getState().setActiveModal('anim-render-clip');
-    });
-
     hudTopEl.querySelectorAll('[data-cam-switch]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cid = btn.dataset.camSwitch;
@@ -281,6 +290,9 @@ export function initAnimUI(els, callbacks) {
   // 2. LEFT TOOLBAR: Animation Tools, Bone/Object Mode, Add Actors/Cams/Lights
   // ---------------------------------------------------------------------------
   function renderLeftToolbar(state, win) {
+    const canUndo = (win.past?.length || 0) > 0;
+    const canRedo = (win.future?.length || 0) > 0;
+
     leftToolbarEl.innerHTML = `
       <div class="panel-header">
         <h2 class="panel-title">Animation</h2>
@@ -288,7 +300,12 @@ export function initAnimUI(els, callbacks) {
       </div>
 
       <div class="tool-section">
-        <div class="section-label"><span>Bearbeitungs-Modus</span></div>
+        <div class="anim-undo-row">
+          <button type="button" id="anim-left-undo" class="btn btn-compact" ${!canUndo ? 'disabled' : ''} title="Rückgängig (Strg+Z)">↶ Undo</button>
+          <button type="button" id="anim-left-redo" class="btn btn-compact" ${!canRedo ? 'disabled' : ''} title="Wiederherstellen (Strg+Y)">↷ Redo</button>
+        </div>
+
+        <div class="section-label" style="margin-top:8px;"><span>Bearbeitungs-Modus</span></div>
         <div class="segmented-toggle" style="width:100%;">
           <button type="button" class="seg-btn ${win.toolMode === 'object' ? 'active' : ''}" data-anim-mode="object" style="flex:1;" title="Ganze Objekte, Kameras &amp; Lichter bewegen">
             📦 Objekt
@@ -361,12 +378,17 @@ export function initAnimUI(els, callbacks) {
       </div>
     `;
 
+    leftToolbarEl.querySelector('#anim-left-undo')?.addEventListener('click', () => {
+      store.getState().undoAnim(win.id);
+    });
+    leftToolbarEl.querySelector('#anim-left-redo')?.addEventListener('click', () => {
+      store.getState().redoAnim(win.id);
+    });
+
     leftToolbarEl.querySelectorAll('[data-anim-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextMode = btn.dataset.animMode;
-        const patch = { toolMode: nextMode };
-        if (nextMode === 'pose') patch.gizmoMode = 'rotate';
-        store.getState().updateAnimWindow(win.id, patch);
+        store.getState().updateAnimWindow(win.id, { toolMode: nextMode });
       });
     });
 
@@ -509,10 +531,14 @@ export function initAnimUI(els, callbacks) {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const aid = btn.dataset.actorVis;
-        store.getState().updateActiveSubScene(win.id, (sc) => {
-          const a = sc.actors.find((x) => x.id === aid);
-          if (a) a.visible = a.visible === false;
-        });
+        store.getState().updateActiveSubScene(
+          win.id,
+          (sc) => {
+            const a = sc.actors.find((x) => x.id === aid);
+            if (a) a.visible = a.visible === false;
+          },
+          { recordHistory: true }
+        );
       });
     });
 
@@ -533,10 +559,14 @@ export function initAnimUI(els, callbacks) {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const lid = btn.dataset.lightToggle;
-        store.getState().updateActiveSubScene(win.id, (sc) => {
-          const l = sc.lights.find((x) => x.id === lid);
-          if (l) l.enabled = l.enabled === false;
-        });
+        store.getState().updateActiveSubScene(
+          win.id,
+          (sc) => {
+            const l = sc.lights.find((x) => x.id === lid);
+            if (l) l.enabled = l.enabled === false;
+          },
+          { recordHistory: true }
+        );
       });
     });
 
@@ -607,7 +637,9 @@ export function initAnimUI(els, callbacks) {
                 : actor.boneInfos;
               const selBone = win.selectedBoneName;
               const selBoneInfo = actor.boneInfos.find((b) => b.name === selBone) || null;
-              const activeQuat = selBone ? (actor.bonePose?.[selBone] || selBoneInfo?.restQuat) : null;
+              const rawBonePose = selBone ? actor.bonePose?.[selBone] : null;
+              const activeQuat =
+                (Array.isArray(rawBonePose) ? rawBonePose : rawBonePose?.q) || selBoneInfo?.restQuat;
               const [bx, by, bz] = quatToEulerDeg(activeQuat);
 
               return `
@@ -680,11 +712,213 @@ export function initAnimUI(els, callbacks) {
             })()
           : '';
 
+        const meshCatalog = actor.meshCatalog || null;
+        const hasMesh = meshCatalog ? meshCatalog.hasMesh !== false : true;
+        const meshSection = hasMesh
+          ? (() => {
+              const parts = meshCatalog?.parts || [];
+              const morphs = meshCatalog?.morphs || [];
+              const presetMap = meshCatalog?.presetMap || {};
+              const morphTrackKey = `actor:${actor.id}:morph`;
+              const morphTrack = sub.timeline?.keyframes?.[morphTrackKey] || [];
+              const curF = Math.round(sub.timeline?.currentFrame || 0);
+              const morphHasLive = hasLiveTrackEdit(sub, morphTrackKey, curF);
+              const evaluatedWeights =
+                evaluateSubSceneAtFrame(sub, curF, { useLiveEdits: true }).actors?.[actor.id]?.morphWeights ||
+                actor.morphWeights ||
+                {};
+              const hiddenParts = Array.isArray(actor.hiddenMeshParts) ? actor.hiddenMeshParts : [];
+              const activeMorphCount = Object.values(evaluatedWeights).filter((v) => Number(v) > 0.005).length;
+
+              const mouthPresets = MESH_EXPRESSION_PRESETS.filter((p) => p.group === 'mouth');
+              const exprPresets = MESH_EXPRESSION_PRESETS.filter((p) => p.group === 'expression');
+
+              // Determine active preset for the quick strength slider
+              const validActivePreset =
+                activeMeshPresetId && presetMap[activeMeshPresetId]
+                  ? activeMeshPresetId
+                  : MESH_EXPRESSION_PRESETS.find((p) => presetMap[p.id] && (Number(evaluatedWeights[presetMap[p.id]]) || 0) > 0.005)?.id ||
+                    null;
+              const activePresetObj = validActivePreset
+                ? MESH_EXPRESSION_PRESETS.find((p) => p.id === validActivePreset)
+                : null;
+              const activePresetMorphKey = validActivePreset ? presetMap[validActivePreset] : null;
+              const activePresetValPct = activePresetMorphKey
+                ? Math.round((Number(evaluatedWeights[activePresetMorphKey]) || 0) * 100)
+                : 0;
+
+              const mq = morphSearchFilter.trim().toLowerCase();
+              const filteredMorphs = morphs.filter((m) => {
+                if (morphOnlyActive && (Number(evaluatedWeights[m.key]) || 0) <= 0.005) return false;
+                if (mq && !m.label.toLowerCase().includes(mq) && !(m.vrmPreset || '').toLowerCase().includes(mq)) {
+                  return false;
+                }
+                return true;
+              });
+
+              return `
+                <div class="inspector-section" data-collapse-key="anim-actor-mesh">
+                  <div class="inspector-section-title">
+                    <span>🧩 Mesh${morphs.length > 0 ? ` (${morphs.length})` : ''}</span>
+                    <div class="mesh-title-actions">
+                      ${
+                        morphs.length > 0
+                          ? `
+                        <button type="button" id="anim-mesh-reset" class="banner-btn" ${activeMorphCount === 0 ? 'disabled' : ''} title="Alle Mimik- &amp; Mund-Einstellungen auf Neutral (0%) zurücksetzen">↺ Neutral</button>
+                        <button type="button" id="anim-mesh-key" class="banner-btn banner-btn-primary ${morphHasLive ? 'is-live-dirty' : ''}" title="${morphHasLive ? `Live-Änderungen bei Frame ${curF} als Keyframe speichern` : `Mimik / Blendshapes bei Frame ${curF} als Keyframe speichern`}">◆ Key${morphHasLive ? ' *' : morphTrack.length > 0 ? ` (${morphTrack.length})` : ''}</button>
+                      `
+                          : ''
+                      }
+                    </div>
+                  </div>
+
+                  ${
+                    morphs.length > 0
+                      ? `
+                    <div class="section-label"><span>Mundformen (Lip-Sync)</span></div>
+                    <div class="mesh-viseme-grid">
+                      ${mouthPresets
+                        .map((p) => {
+                          const mKey = presetMap[p.id];
+                          const pct = mKey ? Math.round((Number(evaluatedWeights[mKey]) || 0) * 100) : 0;
+                          const isAct = pct > 0;
+                          const isFocused = validActivePreset === p.id;
+                          return `
+                            <button
+                              type="button"
+                              class="mesh-preset-btn mesh-viseme-btn ${isAct ? 'active' : ''} ${isFocused ? 'focused' : ''}"
+                              data-mesh-preset="${p.id}"
+                              ${!mKey ? 'disabled' : ''}
+                              title="${escapeHtml(mKey ? `${p.title} (${pct}%)` : `${p.title} — in dieser Datei nicht erkannt`)}"
+                            >
+                              <span class="mesh-preset-main">${escapeHtml(p.label)}</span>
+                              ${isAct ? `<span class="mesh-preset-pct">${pct}%</span>` : ''}
+                            </button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+
+                    <div class="section-label" style="margin-top:8px;"><span>Mimik-Voreinstellungen</span></div>
+                    <div class="mesh-preset-grid">
+                      ${exprPresets
+                        .map((p) => {
+                          const mKey = presetMap[p.id];
+                          const pct = mKey ? Math.round((Number(evaluatedWeights[mKey]) || 0) * 100) : 0;
+                          const isAct = pct > 0;
+                          const isFocused = validActivePreset === p.id;
+                          return `
+                            <button
+                              type="button"
+                              class="mesh-preset-btn ${isAct ? 'active' : ''} ${isFocused ? 'focused' : ''}"
+                              data-mesh-preset="${p.id}"
+                              ${!mKey ? 'disabled' : ''}
+                              title="${escapeHtml(mKey ? `${p.title} (${pct}%)` : `${p.title} — in dieser Datei nicht erkannt`)}"
+                            >
+                              <span>${p.icon ? `${p.icon} ` : ''}${escapeHtml(p.label)}</span>
+                              ${isAct ? `<span class="mesh-preset-pct">${pct}%</span>` : ''}
+                            </button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+
+                    ${
+                      activePresetObj && activePresetMorphKey
+                        ? `
+                      <div class="mesh-preset-strength">
+                        <div class="control-row" style="margin:0;">
+                          <span class="control-label">Stärke: <strong>${escapeHtml(activePresetObj.label)}</strong></span>
+                          <div class="control-right">
+                            <input type="range" id="anim-mesh-preset-slider" class="range-slider" min="0" max="100" step="1" value="${activePresetValPct}" data-morph-key="${escapeHtml(activePresetMorphKey)}" />
+                            <span class="val-pill">${activePresetValPct}%</span>
+                          </div>
+                        </div>
+                      </div>
+                    `
+                        : ''
+                    }
+
+                    ${
+                      morphTrack.length > 0 && !win.autoKey
+                        ? `<p class="tool-options-hint" style="margin:6px 0 2px;">Mimik-Spur aktiv — nutze <strong>◆ Key</strong> oder <strong>● Auto-Key</strong>, um Änderungen bei Frame ${curF} festzuhalten.</p>`
+                        : ''
+                    }
+
+                    <div class="section-label" style="margin-top:9px;">
+                      <span>Eigene Blendshapes (${morphs.length})</span>
+                      <button type="button" id="anim-morph-only-active" class="banner-btn ${morphOnlyActive ? 'banner-btn-primary' : ''}" title="Nur aktive Regler (> 0%) anzeigen">
+                        Aktiv${activeMorphCount > 0 ? ` (${activeMorphCount})` : ''}
+                      </button>
+                    </div>
+                    <input type="text" id="anim-morph-search" class="search-input" placeholder="Blendshape suchen (z. B. Eye, Brow, Mouth)..." value="${escapeHtml(morphSearchFilter)}" style="margin-bottom:6px;" />
+                    <div class="mesh-morph-list">
+                      ${
+                        filteredMorphs.length === 0
+                          ? `<div class="anim-empty-hint">${morphOnlyActive ? 'Keine aktiven Blendshapes.' : 'Keine passenden Blendshapes gefunden.'}</div>`
+                          : filteredMorphs
+                              .slice(0, 120)
+                              .map((m) => {
+                                const pct = Math.round((Number(evaluatedWeights[m.key]) || 0) * 100);
+                                return `
+                                  <div class="mesh-morph-row ${pct > 0 ? 'active' : ''}">
+                                    <div class="mesh-morph-head">
+                                      <span class="mesh-morph-name" title="${escapeHtml(m.label)}">${escapeHtml(m.label)}</span>
+                                      ${m.kind === 'vrm' ? `<span class="anim-mini-tag teal">VRM</span>` : ''}
+                                      <span class="val-pill mesh-morph-pill">${pct}%</span>
+                                    </div>
+                                    <input type="range" class="range-slider" data-morph-slider="${escapeHtml(m.key)}" min="0" max="100" step="1" value="${pct}" />
+                                  </div>
+                                `;
+                              })
+                              .join('')
+                      }
+                    </div>
+                  `
+                      : `<p class="tool-options-hint" style="margin:4px 0 6px;">Dieses Mesh enthält keine Blendshapes / Morph-Targets (z. B. .vrm oder .glb mit Mimik laden).</p>`
+                  }
+
+                  ${
+                    parts.length > 0
+                      ? `
+                    <div class="section-label" style="margin-top:9px;">
+                      <span>Mesh-Teile (${parts.length})</span>
+                      ${
+                        hiddenParts.length > 0
+                          ? `<button type="button" id="anim-mesh-show-all" class="banner-btn">Alle anzeigen</button>`
+                          : ''
+                      }
+                    </div>
+                    <div class="mesh-part-list">
+                      ${parts
+                        .map((pt) => {
+                          const isHidden = hiddenParts.includes(pt.key);
+                          return `
+                            <button type="button" class="mesh-part-row ${isHidden ? 'is-hidden' : ''}" data-mesh-part-toggle="${escapeHtml(pt.key)}" title="${isHidden ? 'Mesh-Teil einblenden' : 'Mesh-Teil ausblenden'}">
+                              <span class="mesh-part-eye">${isHidden ? '◌' : '👁'}</span>
+                              <span class="mesh-part-name">${escapeHtml(pt.label)}</span>
+                            </button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+              `;
+            })()
+          : '';
+
+        const actorHasLive =
+          hasLiveTrackEdit(sub, `actor:${actor.id}:transform`) ||
+          hasLiveTrackEdit(sub, `actor:${actor.id}:pose`) ||
+          hasLiveTrackEdit(sub, `actor:${actor.id}:morph`);
         selectedBlock = `
           <div class="inspector-section">
             <div class="inspector-section-title">
               <span>${actor.hasBones ? '🦴 Figur' : '📦 Objekt'}</span>
-              <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary">◆ Keyframe</button>
+              <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary ${actorHasLive ? 'is-live-dirty' : ''}" title="${actorHasLive ? 'Ungespeicherte Live-Änderung am aktuellen Frame als Keyframe sichern (K)' : 'Keyframe setzen (K)'}">◆ Keyframe${actorHasLive ? ' *' : ''}</button>
             </div>
             <div class="control-row">
               <span class="control-label">Name</span>
@@ -704,6 +938,7 @@ export function initAnimUI(els, callbacks) {
             </div>
           </div>
           ${boneSection}
+          ${meshSection}
         `;
       }
     } else if (win.selectedKind === 'camera' && win.selectedId) {
@@ -815,11 +1050,12 @@ export function initAnimUI(els, callbacks) {
           `
           : '';
 
+        const camHasLive = hasLiveTrackEdit(sub, `camera:${cam.id}`);
         selectedBlock = `
           <div class="inspector-section">
             <div class="inspector-section-title" data-collapse-key="anim-selected-cam">
               <span>${isPhoto ? '📷' : '🎥'} ${escapeHtml(cam.name)}</span>
-              <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary">◆ Keyframe</button>
+              <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary ${camHasLive ? 'is-live-dirty' : ''}" title="${camHasLive ? 'Ungespeicherte Live-Änderung am aktuellen Frame als Keyframe sichern (K)' : 'Kamera-Keyframe setzen (K)'}">◆ Keyframe${camHasLive ? ' *' : ''}</button>
             </div>
             <div class="control-row">
               <span class="control-label">Name</span>
@@ -876,11 +1112,12 @@ export function initAnimUI(els, callbacks) {
     } else if (win.selectedKind === 'light' && win.selectedId) {
       const lgt = sub.lights.find((l) => l.id === win.selectedId);
       if (lgt) {
+        const lgtHasLive = hasLiveTrackEdit(sub, `light:${lgt.id}`);
         selectedBlock = `
           <div class="inspector-section">
             <div class="inspector-section-title">
               <span>💡 ${escapeHtml(lgt.name)}</span>
-              <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary">◆ Keyframe</button>
+              <button type="button" id="anim-insp-key" class="banner-btn banner-btn-primary ${lgtHasLive ? 'is-live-dirty' : ''}">◆ Keyframe${lgtHasLive ? ' *' : ''}</button>
             </div>
             <div class="control-row">
               <span class="control-label">Name</span>
@@ -1012,10 +1249,14 @@ export function initAnimUI(els, callbacks) {
       inspectorEl.querySelector('#anim-actor-name')?.addEventListener('change', (e) => {
         const v = e.target.value.trim();
         if (v) {
-          store.getState().updateActiveSubScene(win.id, (sc) => {
-            const a = sc.actors.find((x) => x.id === actorId);
-            if (a) a.name = v;
-          });
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc) => {
+              const a = sc.actors.find((x) => x.id === actorId);
+              if (a) a.name = v;
+            },
+            { recordHistory: true }
+          );
         }
       });
 
@@ -1026,26 +1267,32 @@ export function initAnimUI(els, callbacks) {
           let val = Number(inp.value) || 0;
           if (vecKey === 'rotation') val = degToRad(val);
           if (vecKey === 'scale') val = Math.max(0.01, val);
-          store.getState().updateActiveSubScene(win.id, (sc, w) => {
-            const a = sc.actors.find((x) => x.id === actorId);
-            if (!a) return;
-            a[vecKey][idx] = Number(val.toFixed(4));
-            if (w.autoKey) {
-              const f = Math.round(sc.timeline.currentFrame || 0);
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc, w) => {
+              const a = sc.actors.find((x) => x.id === actorId);
+              if (!a) return;
+              a[vecKey][idx] = Number(val.toFixed(4));
               const key = `actor:${a.id}:transform`;
-              const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
-              list.push({ frame: f, value: { position: [...a.position], rotation: [...a.rotation], scale: [...a.scale] } });
-              list.sort((x, y) => x.frame - y.frame);
-              sc.timeline.keyframes[key] = list;
-            }
-          });
+              if (w.autoKey) {
+                const f = Math.round(sc.timeline.currentFrame || 0);
+                const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+                list.push({ frame: f, value: { position: [...a.position], rotation: [...a.rotation], scale: [...a.scale] } });
+                list.sort((x, y) => x.frame - y.frame);
+                sc.timeline.keyframes[key] = list;
+                clearTrackLiveEdit(sc, key);
+              } else {
+                markTrackLiveEdit(sc, key);
+              }
+            },
+            { recordHistory: true }
+          );
         });
       });
 
       inspectorEl.querySelector('#anim-btn-pose-mode')?.addEventListener('click', () => {
         store.getState().updateAnimWindow(win.id, {
-          toolMode: win.toolMode === 'pose' ? 'object' : 'pose',
-          gizmoMode: 'rotate'
+          toolMode: win.toolMode === 'pose' ? 'object' : 'pose'
         });
       });
 
@@ -1068,20 +1315,21 @@ export function initAnimUI(els, callbacks) {
         btn.addEventListener('click', () => {
           store.getState().updateAnimWindow(win.id, {
             selectedBoneName: btn.dataset.bonePick,
-            toolMode: 'pose',
-            gizmoMode: 'rotate'
+            toolMode: 'pose'
           });
         });
       });
 
       inspectorEl.querySelector('#anim-bone-reset')?.addEventListener('click', () => {
         if (win.selectedBoneName) {
+          store.getState().pushAnimHistory(win.id);
           store.getState().setActorBoneRotation(win.id, actorId, win.selectedBoneName, null);
         }
       });
 
       const boneSliders = inspectorEl.querySelectorAll('[data-bone-axis]');
       boneSliders.forEach((sl) => {
+        armSliderUndo(sl, win.id);
         sl.addEventListener('input', () => {
           const pill = sl.parentElement?.querySelector('.val-pill');
           if (pill) pill.textContent = `${sl.value}°`;
@@ -1092,6 +1340,100 @@ export function initAnimUI(els, callbacks) {
           }
         });
       });
+
+      // --- Mesh & Blendshape bindings ---
+      const applyMorphEditAtCurrentFrame = (morphKey, weight, opts = {}) => {
+        store.getState().setActorMorphWeight(win.id, actorId, morphKey, weight, {
+          recordHistory: Boolean(opts.recordHistory)
+        });
+      };
+
+      inspectorEl.querySelector('#anim-mesh-key')?.addEventListener('click', () => {
+        store.getState().recordActorMorphKeyframe(win.id, actorId);
+      });
+
+      inspectorEl.querySelector('#anim-mesh-reset')?.addEventListener('click', () => {
+        activeMeshPresetId = null;
+        store.getState().setActorMorphWeightsBatch(win.id, actorId, {}, { replaceAll: true });
+      });
+
+      inspectorEl.querySelectorAll('[data-mesh-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const presetId = btn.dataset.meshPreset;
+          const s = store.getState();
+          const curWin = s.windows.find((w) => w.id === win.id && w.kind === 'animation');
+          const curSub = s.getActiveSubScene(curWin);
+          const curActor = curSub?.actors.find((a) => a.id === actorId);
+          const mKey = curActor?.meshCatalog?.presetMap?.[presetId];
+          if (!mKey) return;
+          const curF = Math.round(curSub.timeline?.currentFrame || 0);
+          const curWeights =
+            evaluateSubSceneAtFrame(curSub, curF, { useLiveEdits: true }).actors?.[actorId]?.morphWeights ||
+            curActor.morphWeights ||
+            {};
+          const curVal = Number(curWeights[mKey]) || 0;
+          const nextVal = curVal > 0.05 ? 0 : 1;
+          activeMeshPresetId = nextVal > 0 ? presetId : activeMeshPresetId === presetId ? null : activeMeshPresetId;
+          applyMorphEditAtCurrentFrame(mKey, nextVal, { recordHistory: true });
+        });
+      });
+
+      const presetSlider = inspectorEl.querySelector('#anim-mesh-preset-slider');
+      if (presetSlider) {
+        armSliderUndo(presetSlider, win.id);
+        presetSlider.addEventListener('input', () => {
+          const pct = Number(presetSlider.value) || 0;
+          const pill = presetSlider.parentElement?.querySelector('.val-pill');
+          if (pill) pill.textContent = `${pct}%`;
+          const mKey = presetSlider.dataset.morphKey;
+          if (mKey) {
+            applyMorphEditAtCurrentFrame(mKey, pct / 100, { recordHistory: false });
+          }
+        });
+      }
+
+      inspectorEl.querySelector('#anim-morph-only-active')?.addEventListener('click', () => {
+        morphOnlyActive = !morphOnlyActive;
+        const s = store.getState();
+        const curWin = s.windows.find((w) => w.id === win.id && w.kind === 'animation');
+        if (curWin) renderInspector(s, curWin, s.getActiveSubScene(curWin));
+      });
+
+      inspectorEl.querySelector('#anim-morph-search')?.addEventListener('input', (e) => {
+        morphSearchFilter = e.target.value;
+        const pos = e.target.selectionStart;
+        const s = store.getState();
+        const curWin = s.windows.find((w) => w.id === win.id && w.kind === 'animation');
+        if (curWin) renderInspector(s, curWin, s.getActiveSubScene(curWin));
+        const nextInp = inspectorEl.querySelector('#anim-morph-search');
+        nextInp?.focus();
+        if (pos !== null) nextInp?.setSelectionRange(pos, pos);
+      });
+
+      inspectorEl.querySelectorAll('[data-morph-slider]').forEach((sl) => {
+        armSliderUndo(sl, win.id);
+        sl.addEventListener('input', () => {
+          const pct = Number(sl.value) || 0;
+          const row = sl.closest('.mesh-morph-row');
+          const pill = row?.querySelector('.mesh-morph-pill');
+          if (pill) pill.textContent = `${pct}%`;
+          if (row) row.classList.toggle('active', pct > 0);
+          const mKey = sl.dataset.morphSlider;
+          if (mKey) {
+            applyMorphEditAtCurrentFrame(mKey, pct / 100, { recordHistory: false });
+          }
+        });
+      });
+
+      inspectorEl.querySelectorAll('[data-mesh-part-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          store.getState().toggleActorMeshPart(win.id, actorId, btn.dataset.meshPartToggle);
+        });
+      });
+
+      inspectorEl.querySelector('#anim-mesh-show-all')?.addEventListener('click', () => {
+        store.getState().showAllActorMeshParts(win.id, actorId);
+      });
     }
 
     // Camera bindings
@@ -1100,22 +1442,30 @@ export function initAnimUI(els, callbacks) {
       inspectorEl.querySelector('#anim-cam-name')?.addEventListener('change', (e) => {
         const v = e.target.value.trim();
         if (v) {
-          store.getState().updateActiveSubScene(win.id, (sc) => {
-            const c = sc.cameras.find((x) => x.id === camId);
-            if (c) c.name = v;
-          });
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc) => {
+              const c = sc.cameras.find((x) => x.id === camId);
+              if (c) c.name = v;
+            },
+            { recordHistory: true }
+          );
         }
       });
 
       inspectorEl.querySelectorAll('[data-cam-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const nextMode = btn.dataset.camMode === 'photo' ? 'photo' : 'video';
-          store.getState().updateActiveSubScene(win.id, (sc) => {
-            const c = sc.cameras.find((x) => x.id === camId);
-            if (!c) return;
-            c.captureMode = nextMode;
-            if (!c.photo) c.photo = createDefaultPhotoConfig();
-          });
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc) => {
+              const c = sc.cameras.find((x) => x.id === camId);
+              if (!c) return;
+              c.captureMode = nextMode;
+              if (!c.photo) c.photo = createDefaultPhotoConfig();
+            },
+            { recordHistory: true }
+          );
         });
       });
 
@@ -1131,20 +1481,45 @@ export function initAnimUI(els, callbacks) {
         const curSub = store.getState().getActiveSubScene(win);
         store.getState().addAnimCameraCut(win.id, curSub?.timeline?.currentFrame || 0, camId);
       });
-      inspectorEl.querySelector('#anim-cam-fov')?.addEventListener('input', (e) => {
+      const commitCamAnimEdit = (sc, w, cam) => {
+        const key = `camera:${cam.id}`;
+        if (w.autoKey) {
+          const f = Math.round(sc.timeline.currentFrame || 0);
+          const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+          list.push({
+            frame: f,
+            value: { position: [...cam.position], target: [...cam.target], fov: cam.fov, roll: cam.roll || 0 }
+          });
+          list.sort((a, b) => a.frame - b.frame);
+          sc.timeline.keyframes[key] = list;
+          clearTrackLiveEdit(sc, key);
+        } else {
+          markTrackLiveEdit(sc, key);
+        }
+      };
+
+      const camFovEl = inspectorEl.querySelector('#anim-cam-fov');
+      armSliderUndo(camFovEl, win.id);
+      camFovEl?.addEventListener('input', (e) => {
         const v = Number(e.target.value);
         e.target.parentElement.querySelector('.val-pill').textContent = `${v}°`;
-        store.getState().updateActiveSubScene(win.id, (sc) => {
+        store.getState().updateActiveSubScene(win.id, (sc, w) => {
           const c = sc.cameras.find((x) => x.id === camId);
-          if (c) c.fov = v;
+          if (!c) return;
+          c.fov = v;
+          commitCamAnimEdit(sc, w, c);
         });
       });
-      inspectorEl.querySelector('#anim-cam-roll')?.addEventListener('input', (e) => {
+      const camRollEl = inspectorEl.querySelector('#anim-cam-roll');
+      armSliderUndo(camRollEl, win.id);
+      camRollEl?.addEventListener('input', (e) => {
         const v = Number(e.target.value);
         e.target.parentElement.querySelector('.val-pill').textContent = `${v}°`;
-        store.getState().updateActiveSubScene(win.id, (sc) => {
+        store.getState().updateActiveSubScene(win.id, (sc, w) => {
           const c = sc.cameras.find((x) => x.id === camId);
-          if (c) c.roll = v;
+          if (!c) return;
+          c.roll = v;
+          commitCamAnimEdit(sc, w, c);
         });
       });
       inspectorEl.querySelectorAll('[data-cvec]').forEach((inp) => {
@@ -1152,21 +1527,31 @@ export function initAnimUI(els, callbacks) {
           const key = inp.dataset.cvec;
           const idx = Number(inp.dataset.idx);
           const val = Number(inp.value) || 0;
-          store.getState().updateActiveSubScene(win.id, (sc) => {
-            const c = sc.cameras.find((x) => x.id === camId);
-            if (c) c[key][idx] = Number(val.toFixed(3));
-          });
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc, w) => {
+              const c = sc.cameras.find((x) => x.id === camId);
+              if (!c) return;
+              c[key][idx] = Number(val.toFixed(3));
+              commitCamAnimEdit(sc, w, c);
+            },
+            { recordHistory: true }
+          );
         });
       });
 
       // Photo-mode specific bindings
-      const updateCamPhoto = (fn) => {
-        store.getState().updateActiveSubScene(win.id, (sc) => {
-          const c = sc.cameras.find((x) => x.id === camId);
-          if (!c) return;
-          if (!c.photo) c.photo = createDefaultPhotoConfig();
-          fn(c.photo);
-        });
+      const updateCamPhoto = (fn, opts = {}) => {
+        store.getState().updateActiveSubScene(
+          win.id,
+          (sc) => {
+            const c = sc.cameras.find((x) => x.id === camId);
+            if (!c) return;
+            if (!c.photo) c.photo = createDefaultPhotoConfig();
+            fn(c.photo);
+          },
+          opts
+        );
       };
 
       inspectorEl.querySelector('#anim-photo-capture')?.addEventListener('click', () => {
@@ -1175,53 +1560,70 @@ export function initAnimUI(els, callbacks) {
 
       inspectorEl.querySelector('#anim-photo-ratio')?.addEventListener('change', (e) => {
         const ratioId = e.target.value;
-        updateCamPhoto((p) => {
-          p.aspectRatio = ratioId;
-          const tier = p.resTier === 'custom' ? 'fhd' : p.resTier || 'fhd';
-          p.resTier = tier;
-          const dims = computePhotoResolution(ratioId, tier);
-          p.width = dims.width;
-          p.height = dims.height;
-        });
+        updateCamPhoto(
+          (p) => {
+            p.aspectRatio = ratioId;
+            const tier = p.resTier === 'custom' ? 'fhd' : p.resTier || 'fhd';
+            p.resTier = tier;
+            const dims = computePhotoResolution(ratioId, tier);
+            p.width = dims.width;
+            p.height = dims.height;
+          },
+          { recordHistory: true }
+        );
       });
 
       inspectorEl.querySelector('#anim-photo-tier')?.addEventListener('change', (e) => {
         const tier = e.target.value;
-        updateCamPhoto((p) => {
-          p.resTier = tier;
-          if (tier !== 'custom') {
-            const dims = computePhotoResolution(p.aspectRatio, tier);
-            p.width = dims.width;
-            p.height = dims.height;
-          }
-        });
+        updateCamPhoto(
+          (p) => {
+            p.resTier = tier;
+            if (tier !== 'custom') {
+              const dims = computePhotoResolution(p.aspectRatio, tier);
+              p.width = dims.width;
+              p.height = dims.height;
+            }
+          },
+          { recordHistory: true }
+        );
       });
 
       inspectorEl.querySelector('#anim-photo-w')?.addEventListener('change', (e) => {
         const w = Math.max(64, Math.min(7680, Math.round(Number(e.target.value) || 1920)));
-        updateCamPhoto((p) => {
-          p.width = w;
-          p.resTier = 'custom';
-        });
+        updateCamPhoto(
+          (p) => {
+            p.width = w;
+            p.resTier = 'custom';
+          },
+          { recordHistory: true }
+        );
       });
 
       inspectorEl.querySelector('#anim-photo-h')?.addEventListener('change', (e) => {
         const h = Math.max(64, Math.min(7680, Math.round(Number(e.target.value) || 1080)));
-        updateCamPhoto((p) => {
-          p.height = h;
-          p.resTier = 'custom';
-        });
+        updateCamPhoto(
+          (p) => {
+            p.height = h;
+            p.resTier = 'custom';
+          },
+          { recordHistory: true }
+        );
       });
 
       inspectorEl.querySelectorAll('[data-photo-fmt]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          updateCamPhoto((p) => {
-            p.format = btn.dataset.photoFmt === 'jpg' ? 'jpg' : 'png';
-          });
+          updateCamPhoto(
+            (p) => {
+              p.format = btn.dataset.photoFmt === 'jpg' ? 'jpg' : 'png';
+            },
+            { recordHistory: true }
+          );
         });
       });
 
-      inspectorEl.querySelector('#anim-photo-jpgq')?.addEventListener('input', (e) => {
+      const photoJpgQEl = inspectorEl.querySelector('#anim-photo-jpgq');
+      armSliderUndo(photoJpgQEl, win.id);
+      photoJpgQEl?.addEventListener('input', (e) => {
         const v = Number(e.target.value);
         e.target.parentElement.querySelector('.val-pill').textContent = `${v}%`;
         updateCamPhoto((p) => {
@@ -1231,6 +1633,7 @@ export function initAnimUI(els, callbacks) {
 
       const bindPhotoFx = (sel, key, fmt) => {
         const el = inspectorEl.querySelector(sel);
+        armSliderUndo(el, win.id);
         el?.addEventListener('input', () => {
           const v = Number(el.value);
           el.parentElement.querySelector('.val-pill').textContent = fmt(v);
@@ -1247,14 +1650,17 @@ export function initAnimUI(els, callbacks) {
       bindPhotoFx('#anim-photo-ca', 'chromaticAberration', (v) => `${Math.round(v * 100)}%`);
 
       inspectorEl.querySelector('#anim-photo-reset-fx')?.addEventListener('click', () => {
-        updateCamPhoto((p) => {
-          p.exposure = 1.0;
-          p.contrast = 1.0;
-          p.saturation = 1.0;
-          p.softFocus = 0;
-          p.filmGrain = 0;
-          p.chromaticAberration = 0;
-        });
+        updateCamPhoto(
+          (p) => {
+            p.exposure = 1.0;
+            p.contrast = 1.0;
+            p.saturation = 1.0;
+            p.softFocus = 0;
+            p.filmGrain = 0;
+            p.chromaticAberration = 0;
+          },
+          { recordHistory: true }
+        );
       });
     }
 
@@ -1264,26 +1670,53 @@ export function initAnimUI(els, callbacks) {
       inspectorEl.querySelector('#anim-lgt-name')?.addEventListener('change', (e) => {
         const v = e.target.value.trim();
         if (v) {
-          store.getState().updateActiveSubScene(win.id, (sc) => {
-            const l = sc.lights.find((x) => x.id === lgtId);
-            if (l) l.name = v;
-          });
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc) => {
+              const l = sc.lights.find((x) => x.id === lgtId);
+              if (l) l.name = v;
+            },
+            { recordHistory: true }
+          );
         }
       });
-      inspectorEl.querySelector('#anim-lgt-color')?.addEventListener('input', (e) => {
-        store.getState().updateActiveSubScene(win.id, (sc) => {
+      const commitLightAnimEdit = (sc, w, lgt) => {
+        const key = `light:${lgt.id}`;
+        if (w.autoKey) {
+          const f = Math.round(sc.timeline.currentFrame || 0);
+          const list = (sc.timeline.keyframes[key] || []).filter((k) => k.frame !== f);
+          list.push({
+            frame: f,
+            value: { position: [...lgt.position], target: [...lgt.target], intensity: lgt.intensity, color: lgt.color }
+          });
+          list.sort((a, b) => a.frame - b.frame);
+          sc.timeline.keyframes[key] = list;
+          clearTrackLiveEdit(sc, key);
+        } else {
+          markTrackLiveEdit(sc, key);
+        }
+      };
+      const lgtColorEl = inspectorEl.querySelector('#anim-lgt-color');
+      armSliderUndo(lgtColorEl, win.id);
+      lgtColorEl?.addEventListener('input', (e) => {
+        store.getState().updateActiveSubScene(win.id, (sc, w) => {
           const l = sc.lights.find((x) => x.id === lgtId);
-          if (l) l.color = e.target.value;
+          if (!l) return;
+          l.color = e.target.value;
+          commitLightAnimEdit(sc, w, l);
         });
       });
       const bindLgtRange = (sel, prop, fixed, suffix = '') => {
         const el = inspectorEl.querySelector(sel);
+        armSliderUndo(el, win.id);
         el?.addEventListener('input', () => {
           const v = Number(el.value);
           el.parentElement.querySelector('.val-pill').textContent = (fixed ? v.toFixed(fixed) : v) + suffix;
-          store.getState().updateActiveSubScene(win.id, (sc) => {
+          store.getState().updateActiveSubScene(win.id, (sc, w) => {
             const l = sc.lights.find((x) => x.id === lgtId);
-            if (l) l[prop] = v;
+            if (!l) return;
+            l[prop] = v;
+            if (prop === 'intensity') commitLightAnimEdit(sc, w, l);
           });
         });
       };
@@ -1295,41 +1728,57 @@ export function initAnimUI(els, callbacks) {
           const key = inp.dataset.lvec;
           const idx = Number(inp.dataset.idx);
           const val = Number(inp.value) || 0;
-          store.getState().updateActiveSubScene(win.id, (sc) => {
-            const l = sc.lights.find((x) => x.id === lgtId);
-            if (l) l[key][idx] = Number(val.toFixed(3));
-          });
+          store.getState().updateActiveSubScene(
+            win.id,
+            (sc, w) => {
+              const l = sc.lights.find((x) => x.id === lgtId);
+              if (!l) return;
+              l[key][idx] = Number(val.toFixed(3));
+              commitLightAnimEdit(sc, w, l);
+            },
+            { recordHistory: true }
+          );
         });
       });
     }
 
     // Global light bindings (with enabled toggle, optional keyframing & auto-key support)
-    const updateGlobalLight = (fn) => {
-      store.getState().updateActiveSubScene(win.id, (sc, w) => {
-        fn(sc.globalLight);
-        if (w.autoKey && (sc.timeline.keyframes?.globalLight?.length || 0) > 0) {
-          const f = Math.round(sc.timeline.currentFrame || 0);
-          const list = (sc.timeline.keyframes.globalLight || []).filter((k) => k.frame !== f);
-          list.push({ frame: f, value: { ...sc.globalLight } });
-          list.sort((a, b) => a.frame - b.frame);
-          sc.timeline.keyframes.globalLight = list;
-        }
-      });
+    const updateGlobalLight = (fn, opts = {}) => {
+      store.getState().updateActiveSubScene(
+        win.id,
+        (sc, w) => {
+          fn(sc.globalLight);
+          if (w.autoKey && (sc.timeline.keyframes?.globalLight?.length || 0) > 0) {
+            const f = Math.round(sc.timeline.currentFrame || 0);
+            const list = (sc.timeline.keyframes.globalLight || []).filter((k) => k.frame !== f);
+            list.push({ frame: f, value: { ...sc.globalLight } });
+            list.sort((a, b) => a.frame - b.frame);
+            sc.timeline.keyframes.globalLight = list;
+            clearTrackLiveEdit(sc, 'globalLight');
+          } else {
+            markTrackLiveEdit(sc, 'globalLight');
+          }
+        },
+        opts
+      );
     };
 
     inspectorEl.querySelector('#anim-gl-enabled')?.addEventListener('change', (e) => {
-      updateGlobalLight((gl) => { gl.enabled = e.target.checked; });
+      updateGlobalLight((gl) => { gl.enabled = e.target.checked; }, { recordHistory: true });
     });
 
     inspectorEl.querySelector('#anim-gl-keyframe')?.addEventListener('click', () => {
       store.getState().recordGlobalLightKeyframe(win.id);
     });
 
-    inspectorEl.querySelector('#anim-gl-color')?.addEventListener('input', (e) => {
+    const glColorEl = inspectorEl.querySelector('#anim-gl-color');
+    armSliderUndo(glColorEl, win.id);
+    glColorEl?.addEventListener('input', (e) => {
       updateGlobalLight((gl) => { gl.sunColor = e.target.value; });
     });
     const bindGL = (sel, prop, fixed, suffix = '') => {
       const el = inspectorEl.querySelector(sel);
+      armSliderUndo(el, win.id);
       el?.addEventListener('input', () => {
         const v = Number(el.value);
         el.parentElement.querySelector('.val-pill').textContent = (fixed ? v.toFixed(fixed) : v) + suffix;
@@ -1468,21 +1917,29 @@ export function initAnimUI(els, callbacks) {
       btn.addEventListener('click', () => {
         const pr = SKYBOX_PRESETS.find((x) => x.id === btn.dataset.sbPreset);
         if (!pr) return;
-        store.getState().updateActiveSubScene(win.id, (sc) => {
-          sc.skybox.mode = 'preset';
-          sc.skybox.presetId = pr.id;
-          sc.skybox.params = { ...pr.params };
-        });
+        store.getState().updateActiveSubScene(
+          win.id,
+          (sc) => {
+            sc.skybox.mode = 'preset';
+            sc.skybox.presetId = pr.id;
+            sc.skybox.params = { ...pr.params };
+          },
+          { recordHistory: true }
+        );
       });
     });
 
-    inspectorEl.querySelector('#anim-sb-rot')?.addEventListener('input', (e) => {
+    const sbRotEl = inspectorEl.querySelector('#anim-sb-rot');
+    armSliderUndo(sbRotEl, win.id);
+    sbRotEl?.addEventListener('input', (e) => {
       const v = Number(e.target.value);
       e.target.parentElement.querySelector('.val-pill').textContent = `${v}°`;
       store.getState().updateActiveSubScene(win.id, (sc) => { sc.skybox.rotationY = v; });
     });
 
-    inspectorEl.querySelector('#anim-sb-exp')?.addEventListener('input', (e) => {
+    const sbExpEl = inspectorEl.querySelector('#anim-sb-exp');
+    armSliderUndo(sbExpEl, win.id);
+    sbExpEl?.addEventListener('input', (e) => {
       const v = Number(e.target.value);
       e.target.parentElement.querySelector('.val-pill').textContent = v.toFixed(2);
       store.getState().updateActiveSubScene(win.id, (sc) => { sc.skybox.exposure = v; });
@@ -1490,7 +1947,9 @@ export function initAnimUI(els, callbacks) {
 
     const colorKeys = ['zenith', 'horizon', 'ground', 'sunColor', 'cloudColor'];
     for (const k of colorKeys) {
-      inspectorEl.querySelector(`#sb-p-${k}`)?.addEventListener('input', (e) => {
+      const cEl = inspectorEl.querySelector(`#sb-p-${k}`);
+      armSliderUndo(cEl, win.id);
+      cEl?.addEventListener('input', (e) => {
         store.getState().updateActiveSubScene(win.id, (sc) => {
           sc.skybox.mode = 'editor';
           sc.skybox.presetId = 'custom';
@@ -1502,6 +1961,7 @@ export function initAnimUI(els, callbacks) {
 
     const bindSbRange = (k, fmt) => {
       const el = inspectorEl.querySelector(`#sb-p-${k}`);
+      armSliderUndo(el, win.id);
       el?.addEventListener('input', () => {
         const v = Number(el.value);
         el.parentElement.querySelector('.val-pill').textContent = fmt(v);
@@ -1595,16 +2055,27 @@ export function initAnimUI(els, callbacks) {
   function wireEffectsInspector(win) {
     const bindChk = (sel, key) => {
       inspectorEl.querySelector(sel)?.addEventListener('change', (e) => {
-        store.getState().updateActiveSubScene(win.id, (sc) => { sc.effects[key] = e.target.checked; });
+        store.getState().updateActiveSubScene(
+          win.id,
+          (sc) => { sc.effects[key] = e.target.checked; },
+          { recordHistory: true }
+        );
       });
     };
     const bindVal = (sel, key, fmt, isNum = true) => {
       const el = inspectorEl.querySelector(sel);
-      el?.addEventListener('input', () => {
+      if (!el) return;
+      const isSelect = el.tagName === 'SELECT';
+      if (!isSelect) armSliderUndo(el, win.id);
+      el.addEventListener(isSelect ? 'change' : 'input', () => {
         const v = isNum ? Number(el.value) : el.value;
         const pill = el.parentElement?.querySelector('.val-pill');
         if (pill && fmt) pill.textContent = fmt(v);
-        store.getState().updateActiveSubScene(win.id, (sc) => { sc.effects[key] = v; });
+        store.getState().updateActiveSubScene(
+          win.id,
+          (sc) => { sc.effects[key] = v; },
+          { recordHistory: isSelect }
+        );
       });
     };
     bindChk('#fx-fog-on', 'fogEnabled');
@@ -1649,6 +2120,15 @@ export function initAnimUI(els, callbacks) {
           kind: 'actor',
           id: a.id,
           color: '#f59e0b'
+        });
+      }
+      if ((a.meshCatalog?.morphs?.length || 0) > 0 || (tl.keyframes?.[`actor:${a.id}:morph`]?.length || 0) > 0) {
+        tracks.push({
+          key: `actor:${a.id}:morph`,
+          label: `🎭 ${a.name} (Mimik)`,
+          kind: 'actor',
+          id: a.id,
+          color: '#f472b6'
         });
       }
     }
@@ -1814,32 +2294,44 @@ export function initAnimUI(els, callbacks) {
     timelineDockEl.querySelector('#tl-next')?.addEventListener('click', () => getAnimViewport()?.stepFrame(1));
     timelineDockEl.querySelector('#tl-play')?.addEventListener('click', () => getAnimViewport()?.togglePlayback());
     timelineDockEl.querySelector('#tl-loop')?.addEventListener('click', () => {
-      store.getState().updateActiveSubScene(win.id, (sc) => {
-        sc.timeline.loop = sc.timeline.loop === false;
-      });
+      store.getState().updateActiveSubScene(
+        win.id,
+        (sc) => { sc.timeline.loop = sc.timeline.loop === false; },
+        { recordHistory: true }
+      );
     });
 
     // FPS / Duration / Interp
     timelineDockEl.querySelector('#tl-fps-sel')?.addEventListener('change', (e) => {
       const val = e.target.value;
       const nextFps = val === 'custom' ? (isCustomFps ? fps : 18) : Number(val);
-      store.getState().updateActiveSubScene(win.id, (sc) => {
-        sc.timeline.fps = Math.max(1, Math.min(120, nextFps));
-      });
+      store.getState().updateActiveSubScene(
+        win.id,
+        (sc) => { sc.timeline.fps = Math.max(1, Math.min(120, nextFps)); },
+        { recordHistory: true }
+      );
     });
     timelineDockEl.querySelector('#tl-fps-custom')?.addEventListener('change', (e) => {
       const v = Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 24)));
-      store.getState().updateActiveSubScene(win.id, (sc) => { sc.timeline.fps = v; });
+      store.getState().updateActiveSubScene(win.id, (sc) => { sc.timeline.fps = v; }, { recordHistory: true });
     });
     timelineDockEl.querySelector('#tl-dur')?.addEventListener('change', (e) => {
       const v = Math.max(12, Math.min(2400, Math.round(Number(e.target.value) || 120)));
-      store.getState().updateActiveSubScene(win.id, (sc) => {
-        sc.timeline.durationFrames = v;
-        if (sc.timeline.currentFrame > v) sc.timeline.currentFrame = v;
-      });
+      store.getState().updateActiveSubScene(
+        win.id,
+        (sc) => {
+          sc.timeline.durationFrames = v;
+          if (sc.timeline.currentFrame > v) sc.timeline.currentFrame = v;
+        },
+        { recordHistory: true }
+      );
     });
     timelineDockEl.querySelector('#tl-interp')?.addEventListener('change', (e) => {
-      store.getState().updateActiveSubScene(win.id, (sc) => { sc.timeline.interpolation = e.target.value; });
+      store.getState().updateActiveSubScene(
+        win.id,
+        (sc) => { sc.timeline.interpolation = e.target.value; },
+        { recordHistory: true }
+      );
     });
 
     timelineDockEl.querySelector('#tl-add-key')?.addEventListener('click', () => {
@@ -1996,13 +2488,14 @@ export function initAnimUI(els, callbacks) {
     }
 
     if (state.activeModal === 'anim-render-clip') {
-      const fps = sub.timeline.fps || 24;
-      const dur = sub.timeline.durationFrames || 120;
-      const sec = (dur / Math.max(1, fps)).toFixed(1);
+      const fps = Math.max(1, Math.min(120, Math.round(Number(sub.timeline.fps) || 24)));
+      const dur = Math.max(1, Math.round(Number(sub.timeline.durationFrames) || 120));
+      const initFrames = dur + 1;
+      const initSec = (initFrames / fps).toFixed(2);
 
       modalDialogEl.innerHTML = `
         <div class="modal-header">
-          <h2 class="modal-title">🎬 Animations-Clip rendern</h2>
+          <h2 class="modal-title">🎬 Clip rendern</h2>
           <button type="button" id="modal-close" class="btn btn-icon-only">✕</button>
         </div>
 
@@ -2011,21 +2504,55 @@ export function initAnimUI(els, callbacks) {
             <span class="control-label">Clip-Name</span>
             <input type="text" id="rc-name" class="text-input" style="flex:1;" value="${escapeHtml(sub.title || 'AAPimation_Clip')}" />
           </div>
+
           <div class="control-row">
             <span class="control-label">Ausgabe-Format</span>
             <select id="rc-format" class="select-input" style="flex:1;">
-              <option value="video">Video (.webm / .mp4 direkt abspielbar)</option>
-              <option value="png_zip">PNG-Einzelbild-Sequenz (.zip, verlustfrei)</option>
+              <option value="mp4" selected>MP4 — H.264 Video (.mp4, flüssig &amp; universell)</option>
+              <option value="mov">MOV — QuickTime Video (.mov, Schnitt &amp; Studio)</option>
+              <option value="png_zip">PNG-Sequenz (.zip, verlustfreie Einzelbilder)</option>
             </select>
           </div>
+
+          <div class="control-row">
+            <span class="control-label">Kamera</span>
+            <select id="rc-cam" class="select-input" style="flex:1;">
+              <option value="timeline">Timeline Kamera-Schnitte (Standard)</option>
+              ${(sub.cameras || []).map((c) => `<option value="${c.id}">Nur ${escapeHtml(c.name)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Frame-Bereich</span>
+            <div class="rc-range-row">
+              <span class="rc-range-lbl">Von</span>
+              <input type="number" id="rc-start-frame" class="num-input rc-frame-inp" min="0" max="${dur}" step="1" value="0" />
+              <span class="rc-range-lbl">bis</span>
+              <input type="number" id="rc-end-frame" class="num-input rc-frame-inp" min="0" max="${dur}" step="1" value="${dur}" />
+              <button type="button" id="rc-range-reset" class="btn btn-compact" title="Auf komplette Timeline (0 bis ${dur}) zurücksetzen">↺ Gesamtlänge</button>
+            </div>
+          </div>
+
           <div class="control-row">
             <span class="control-label">Auflösung</span>
             <select id="rc-res" class="select-input" style="flex:1;">
-              <option value="1280x720" selected>1280 × 720 (HD 720p)</option>
-              <option value="1920x1080">1920 × 1080 (Full-HD 1080p)</option>
-              <option value="854x480">854 × 480 (Schnelle Vorschau)</option>
+              <optgroup label="Querformat (16:9)">
+                <option value="854x480">854 × 480 (480p Vorschau)</option>
+                <option value="1280x720">1280 × 720 (HD 720p)</option>
+                <option value="1920x1080" selected>1920 × 1080 (Full-HD 1080p)</option>
+                <option value="3840x2160">3840 × 2160 (4K UHD)</option>
+              </optgroup>
+              <optgroup label="Hochformat (9:16 — Shorts / Reels)">
+                <option value="720x1280">720 × 1280 (HD Hochformat)</option>
+                <option value="1080x1920">1080 × 1920 (Full-HD Hochformat)</option>
+                <option value="2160x3840">2160 × 3840 (4K Hochformat)</option>
+              </optgroup>
+              <optgroup label="Quadrat (1:1)">
+                <option value="1080x1080">1080 × 1080 (Quadrat Full-HD)</option>
+              </optgroup>
             </select>
           </div>
+
           <div class="control-row">
             <span class="control-label">Bildrate (FPS)</span>
             <div style="display:flex;gap:6px;flex:1;">
@@ -2039,16 +2566,23 @@ export function initAnimUI(els, callbacks) {
               <input type="number" id="rc-fps-num" class="num-input" style="width:68px;" min="1" max="120" value="${fps}" />
             </div>
           </div>
-          <div class="control-row">
-            <span class="control-label">Kamera-Quelle</span>
-            <select id="rc-cam" class="select-input" style="flex:1;">
-              <option value="timeline">Timeline Kamera-Schnitte (Standard)</option>
-              ${(sub.cameras || []).map((c) => `<option value="${c.id}">Nur ${escapeHtml(c.name)}</option>`).join('')}
+
+          <div class="control-row" id="rc-quality-row">
+            <span class="control-label">Qualität</span>
+            <select id="rc-quality" class="select-input" style="flex:1;">
+              <option value="standard">Standard (kompakt &amp; schnell)</option>
+              <option value="high" selected>Hoch (Empfohlen — scharf &amp; flüssig)</option>
+              <option value="cinema">Kino / Maximal (minimale Kompression)</option>
             </select>
           </div>
-          <p class="tool-options-hint" style="margin:6px 0 0;">
-            Länge: <strong>${dur + 1} Frames</strong> (~${sec} Sek.) · Skybox, Lichter, Knochen-Posen &amp; Effekte werden framegenau gerendert.
-          </p>
+
+          <div id="rc-summary-bar" class="rc-summary-bar">
+            <span><strong>${initFrames}</strong> Frames (F0 – F${dur})</span>
+            <span>·</span>
+            <span><strong>${initSec} Sek.</strong> bei ${fps} FPS</span>
+            <span>·</span>
+            <span>Konstante Bildrate</span>
+          </div>
         </div>
 
         <div id="rc-progress-wrap" class="rc-progress-wrap hidden">
@@ -2062,14 +2596,61 @@ export function initAnimUI(els, callbacks) {
         </div>
       `;
 
+      const fmtSel = modalDialogEl.querySelector('#rc-format');
+      const qualRow = modalDialogEl.querySelector('#rc-quality-row');
       const fpsSel = modalDialogEl.querySelector('#rc-fps-sel');
       const fpsNum = modalDialogEl.querySelector('#rc-fps-num');
+      const startInp = modalDialogEl.querySelector('#rc-start-frame');
+      const endInp = modalDialogEl.querySelector('#rc-end-frame');
+      const summaryEl = modalDialogEl.querySelector('#rc-summary-bar');
+
+      const updateSummary = () => {
+        const sF = Math.max(0, Math.min(dur, Math.round(Number(startInp?.value) || 0)));
+        const eF = Math.max(sF, Math.min(dur, Math.round(Number(endInp?.value) || 0)));
+        const curFps = Math.max(1, Math.min(120, Math.round(Number(fpsNum?.value) || 24)));
+        const count = eF - sF + 1;
+        const secStr = (count / curFps).toFixed(2);
+        const isPng = fmtSel?.value === 'png_zip';
+        if (qualRow) qualRow.style.display = isPng ? 'none' : '';
+        if (summaryEl) {
+          summaryEl.innerHTML = `
+            <span><strong>${count}</strong> Frame${count === 1 ? '' : 's'} (F${sF} – F${eF})</span>
+            <span>·</span>
+            <span><strong>${secStr} Sek.</strong> bei ${curFps} FPS</span>
+            <span>·</span>
+            <span>${isPng ? 'Verlustfreie PNGs' : 'Konstante Bildrate'}</span>
+          `;
+        }
+      };
+
+      fmtSel?.addEventListener('change', updateSummary);
       fpsSel?.addEventListener('change', () => {
         if (fpsSel.value !== 'custom') fpsNum.value = fpsSel.value;
+        updateSummary();
       });
       fpsNum?.addEventListener('input', () => {
         const v = Number(fpsNum.value);
         fpsSel.value = [12, 24, 30, 60].includes(v) ? String(v) : 'custom';
+        updateSummary();
+      });
+      startInp?.addEventListener('input', updateSummary);
+      endInp?.addEventListener('input', updateSummary);
+      startInp?.addEventListener('change', () => {
+        const sF = Math.max(0, Math.min(dur, Math.round(Number(startInp.value) || 0)));
+        startInp.value = String(sF);
+        if (Number(endInp.value) < sF) endInp.value = String(sF);
+        updateSummary();
+      });
+      endInp?.addEventListener('change', () => {
+        const sF = Math.max(0, Math.min(dur, Math.round(Number(startInp.value) || 0)));
+        const eF = Math.max(sF, Math.min(dur, Math.round(Number(endInp.value) || 0)));
+        endInp.value = String(eF);
+        updateSummary();
+      });
+      modalDialogEl.querySelector('#rc-range-reset')?.addEventListener('click', () => {
+        if (startInp) startInp.value = '0';
+        if (endInp) endInp.value = String(dur);
+        updateSummary();
       });
 
       const closeOrAbort = () => {
@@ -2094,11 +2675,14 @@ export function initAnimUI(els, callbacks) {
 
         if (curState.animPlaying) curState.setAnimPlaying(false);
 
-        const format = modalDialogEl.querySelector('#rc-format').value;
+        const format = fmtSel.value;
         const [wStr, hStr] = modalDialogEl.querySelector('#rc-res').value.split('x');
         const renderFps = Math.max(1, Math.min(120, Math.round(Number(fpsNum.value) || 24)));
         const cameraSource = modalDialogEl.querySelector('#rc-cam').value;
+        const quality = modalDialogEl.querySelector('#rc-quality')?.value || 'high';
         const clipName = modalDialogEl.querySelector('#rc-name').value.trim() || curSub.title;
+        const startFrame = Math.max(0, Math.min(dur, Math.round(Number(startInp?.value) || 0)));
+        const endFrame = Math.max(startFrame, Math.min(dur, Math.round(Number(endInp?.value) || dur)));
 
         const progWrap = modalDialogEl.querySelector('#rc-progress-wrap');
         const progLabel = modalDialogEl.querySelector('#rc-progress-label');
@@ -2117,8 +2701,11 @@ export function initAnimUI(els, callbacks) {
             {
               format,
               fps: renderFps,
-              width: Number(wStr) || 1280,
-              height: Number(hStr) || 720,
+              width: Number(wStr) || 1920,
+              height: Number(hStr) || 1080,
+              quality,
+              startFrame,
+              endFrame,
               cameraSource,
               clipName,
               fileSettings: curState.fileSettings,
@@ -2134,8 +2721,9 @@ export function initAnimUI(els, callbacks) {
           if (res.cancelled) {
             store.getState().showToast('Rendern abgebrochen', 'info');
           } else {
+            const sizeMb = res.bytes ? `, ${(res.bytes / (1024 * 1024)).toFixed(2)} MB` : '';
             store.getState().showToast(
-              `Clip gerendert: ${res.location} (${res.frameCount} Frames, ${res.fps} FPS)`,
+              `Clip gerendert: ${res.location} (${res.frameCount} Frames, ${res.fps} FPS${sizeMb})`,
               'success'
             );
             store.getState().setActiveModal(null);
@@ -2194,7 +2782,9 @@ export function initAnimUI(els, callbacks) {
       autoKey: win.autoKey,
       showBones: win.showBones,
       showGrid: win.showGrid,
-      rightTab: win.rightTab
+      rightTab: win.rightTab,
+      pastLen: win.past?.length || 0,
+      futureLen: win.future?.length || 0
     });
     if (leftSig !== prevLeftSig) {
       prevLeftSig = leftSig;
@@ -2228,6 +2818,7 @@ export function initAnimUI(els, callbacks) {
 
     const selActor = win.selectedKind === 'actor' ? sub.actors.find((a) => a.id === win.selectedId) : null;
     const selCam = win.selectedKind === 'camera' ? sub.cameras.find((c) => c.id === win.selectedId) : null;
+    const selLight = win.selectedKind === 'light' ? sub.lights.find((l) => l.id === win.selectedId) : null;
     const inspSig = JSON.stringify({
       wid: win.id,
       subId: sub.id,
@@ -2238,9 +2829,11 @@ export function initAnimUI(els, callbacks) {
       selBone: win.selectedBoneName,
       activeCam: win.activeViewCameraId,
       camMode: selCam?.captureMode || 'video',
+      camVals: selCam ? [selCam.position, selCam.target, selCam.fov, selCam.roll] : null,
       camPhotoStruct: selCam?.photo
         ? [selCam.photo.aspectRatio, selCam.photo.resTier, selCam.photo.width, selCam.photo.height, selCam.photo.format]
         : null,
+      lightVals: selLight ? [selLight.position, selLight.intensity, selLight.color] : null,
       glEnabled: sub.globalLight?.enabled !== false,
       glKeys: (sub.timeline?.keyframes?.globalLight || []).length,
       sbMode: sub.skybox?.mode,
@@ -2252,7 +2845,19 @@ export function initAnimUI(els, callbacks) {
       fxPart: sub.effects?.particlesType,
       fxCol: sub.effects?.colorFilter,
       actorPoseCount: selActor ? Object.keys(selActor.bonePose || {}).length : 0,
-      curFrame: Math.round(sub.timeline.currentFrame || 0)
+      actorPos: selActor ? selActor.position : null,
+      actorRot: selActor ? selActor.rotation : null,
+      actorScale: selActor ? selActor.scale : null,
+      actorMeshPartsLen: selActor?.meshCatalog?.parts?.length || 0,
+      actorMeshMorphsLen: selActor?.meshCatalog?.morphs?.length || 0,
+      actorMorphWeights: selActor?.morphWeights || null,
+      actorHiddenParts: selActor?.hiddenMeshParts || null,
+      actorMorphKeys: selActor ? (sub.timeline?.keyframes?.[`actor:${selActor.id}:morph`] || []).length : 0,
+      liveEdits: sub.timeline?.liveEdits || null,
+      activeMeshPresetId,
+      curFrame: Math.round(sub.timeline.currentFrame || 0),
+      pastLen: win.past?.length || 0,
+      futureLen: win.future?.length || 0
     });
     const tabChanged = prevInspSig && !prevInspSig.includes(`"rightTab":"${win.rightTab}"`);
     if (inspSig !== prevInspSig && (!isEditingFieldInsideInsp || tabChanged)) {
@@ -2273,7 +2878,7 @@ export function initAnimUI(els, callbacks) {
       selKind: win.selectedKind,
       selId: win.selectedId,
       kfSig: Object.entries(sub.timeline.keyframes || {}).map(([k, arr]) => [k, arr.map((x) => x.frame)]),
-      actors: sub.actors.map((a) => [a.id, a.name, a.hasBones]),
+      actors: sub.actors.map((a) => [a.id, a.name, a.hasBones, a.meshCatalog?.morphs?.length || 0]),
       cams: sub.cameras.map((c) => [c.id, c.name, c.color]),
       lights: sub.lights.map((l) => [l.id, l.name])
     });
